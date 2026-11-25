@@ -22,7 +22,6 @@
     },
     "teleop_gripper_alpha": 1,
     "teleop_joint_alpha": 1
-    
   },
   "policy_type": "pi05",
   "pretrained_name_or_path": "/home/yzh/具身智能/微调模型/Lerobot/pi0.5_shapeMatching_b64_s20000_lang_lora_attn_mlp__vision_frozen__expert_full_fp32_ampbf16_Rlinf/merged_020000",
@@ -34,6 +33,7 @@
   "adaptive_rtt_trigger": true,
   "rtt_trigger_margin_steps": 5,
   "reset_to_initial_position": true,
+  "reset_gripper_open_position": 0.07,
   "reset_duration_s": 3.0,
   "reset_fps": 50,
   "rtc_mode": "guided",

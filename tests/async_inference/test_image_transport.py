@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 import torch
 
-from lerobot.async_inference.client.robot_client_deployment import _RTCClient
+from lerobot.async_inference.client.runtime.deployment import _RTCClient
 from lerobot.async_inference.server.policy_server_deployment import (
     PolicyServerDeployment,
     PolicyServerDeploymentConfig,

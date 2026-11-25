@@ -43,6 +43,7 @@ class OmxFollower(Robot):
 
     config_class = OmxFollowerConfig
     name = "omx_follower"
+    gripper_action_keys = ("gripper.pos",)
 
     def __init__(self, config: OmxFollowerConfig):
         super().__init__(config)

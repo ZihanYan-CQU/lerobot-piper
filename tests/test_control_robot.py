@@ -15,7 +15,8 @@
 # limitations under the License.
 
 import re
-from unittest.mock import patch
+from threading import Event
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -23,6 +24,7 @@ pytest.importorskip("datasets", reason="datasets is required (install lerobot[da
 pytest.importorskip("deepdiff", reason="deepdiff is required (install lerobot[hardware])")
 
 from lerobot.configs.dataset import DatasetRecordConfig
+from lerobot.light import NullStatusIndicator
 from lerobot.processor import make_default_processors
 from lerobot.robots import make_robot_from_config
 from lerobot.scripts.lerobot_calibrate import CalibrateConfig, calibrate
@@ -30,7 +32,7 @@ from lerobot.scripts.lerobot_record import RecordConfig, record, record_loop
 from lerobot.scripts.lerobot_replay import DatasetReplayConfig, ReplayConfig, replay
 from lerobot.scripts.lerobot_teleoperate import TeleoperateConfig, teleoperate
 from tests.fixtures.constants import DUMMY_REPO_ID
-from tests.mocks.mock_robot import MockRobotConfig
+from tests.mocks.mock_robot import MockRobot, MockRobotConfig
 from tests.mocks.mock_teleop import MockTeleopConfig
 
 
@@ -156,7 +158,8 @@ def test_record_and_replay(tmp_path, cadence_log):
     assert "read_frame" in cadence_log[-1]
 
 
-def test_record_reports_a_cadence_summary_per_episode_and_for_the_run(tmp_path, cadence_log):
+@pytest.mark.parametrize("automatic_reset", [False, True])
+def test_record_reports_a_cadence_summary_per_episode_and_for_the_run(tmp_path, cadence_log, automatic_reset):
     robot_cfg = MockRobotConfig()
     teleop_cfg = MockTeleopConfig()
     dataset_cfg = DatasetRecordConfig(
@@ -175,7 +178,14 @@ def test_record_reports_a_cadence_summary_per_episode_and_for_the_run(tmp_path, 
         play_sounds=False,
     )
 
-    record(cfg)
+    reset = Mock() if automatic_reset else None
+    with (
+        patch.object(MockRobot, "get_episode_reset", return_value=reset),
+        patch("lerobot.scripts.lerobot_record.wait_countdown_log"),
+    ):
+        record(cfg)
+    if reset is not None:
+        reset.assert_called_once_with()
 
     assert len(cadence_log) == 3
     per_episode, run = cadence_log[:2], cadence_log[2]
@@ -187,6 +197,91 @@ def test_record_reports_a_cadence_summary_per_episode_and_for_the_run(tmp_path, 
     # fps but records nothing, so it runs on its own timer rather than diluting the
     # numbers that answer "did I record at `fps`?".
     assert _step_calls(run, "record") == _step_calls(run, "observe") == _ticks(run)
+
+
+def test_episode_reset_defaults_to_linked_homing_for_a_piper_pair():
+    from lerobot.robots.piper_follower import PIPERFollower
+    from lerobot.teleoperators.piper_leader import PIPERLeader
+
+    follower = PIPERFollower.__new__(PIPERFollower)
+    follower._is_connected = False
+    leader = PIPERLeader.__new__(PIPERLeader)
+    leader._is_connected = False
+    leader.calibrate = Mock()
+
+    assert follower.get_episode_reset(None) is None
+    reset = follower.get_episode_reset(leader)
+    assert reset is not None
+    reset()
+    leader.calibrate.assert_called_once_with(log=False)
+
+
+def test_record_overheat_stops_before_sending_or_saving_an_empty_episode(tmp_path):
+    robot_cfg = MockRobotConfig(calibration_dir=tmp_path / "robot")
+    robot = MockRobot(robot_cfg)
+    robot.read_temperatures = Mock(return_value={"drive": 80.0})
+    robot.send_action = Mock()
+    robot.stop_on_fault = Mock(side_effect=robot.disconnect)
+    cfg = RecordConfig(
+        robot=robot_cfg,
+        teleop=MockTeleopConfig(calibration_dir=tmp_path / "teleop"),
+        dataset=DatasetRecordConfig(
+            repo_id=DUMMY_REPO_ID,
+            single_task="Dummy task",
+            root=tmp_path / "record",
+            num_episodes=2,
+            episode_time_s=0.1,
+            reset_time_s=0,
+            push_to_hub=False,
+        ),
+        play_sounds=False,
+        display_temperature=False,
+    )
+    with patch("lerobot.scripts.lerobot_record.make_robot_from_config", return_value=robot):
+        dataset = record(cfg, status_indicator=NullStatusIndicator())
+
+    robot.stop_on_fault.assert_called_once_with()
+    robot.send_action.assert_not_called()
+    assert dataset.num_episodes == 0
+
+
+def test_teleoperate_overheat_releases_devices_after_control_exits(tmp_path):
+    from lerobot.scripts import lerobot_teleoperate as teleoperation
+    from tests.mocks.mock_teleop import MockTeleop
+
+    robot_cfg = MockRobotConfig(calibration_dir=tmp_path / "robot")
+    teleop_cfg = MockTeleopConfig(calibration_dir=tmp_path / "teleop")
+    robot = MockRobot(robot_cfg)
+    leader = MockTeleop(teleop_cfg)
+    robot.stop_on_fault = Mock(side_effect=robot.disconnect)
+    leader.stop_on_fault = Mock(side_effect=leader.disconnect)
+    robot.send_action = Mock()
+    reading = Event()
+    warned = Event()
+
+    def read_temperatures():
+        assert reading.wait(2)
+        return {"drive": 80.0}
+
+    def get_observation():
+        reading.set()
+        assert warned.wait(2)
+        return dict.fromkeys(robot.action_features, 0.0)
+
+    robot.read_temperatures = read_temperatures
+    robot.get_observation = get_observation
+    indicator = NullStatusIndicator()
+    indicator.show = lambda cue: warned.set() if cue == teleoperation.StatusCue.WARNING else None
+    cfg = TeleoperateConfig(robot=robot_cfg, teleop=teleop_cfg, teleop_time_s=1.0, display_temperature=False)
+    with (
+        patch.object(teleoperation, "make_robot_from_config", return_value=robot),
+        patch.object(teleoperation, "make_teleoperator_from_config", return_value=leader),
+    ):
+        teleoperate(cfg, status_indicator=indicator)
+
+    robot.stop_on_fault.assert_called_once_with()
+    leader.stop_on_fault.assert_called_once_with()
+    robot.send_action.assert_not_called()
 
 
 def test_record_loop_without_a_teleoperator_paces_and_terminates():

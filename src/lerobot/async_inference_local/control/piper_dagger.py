@@ -599,23 +599,23 @@ class PiperDaggerController:
     def _create_master_bus(config: PiperDaggerHardwareConfig) -> Any:
         try:
             from lerobot.motors.piper.piper_PyAgxArm import PiperMotorsBus, PiperMotorsBusConfig
+
+            return PiperMotorsBus(
+                PiperMotorsBusConfig(
+                    can_name=config.master_can_name,
+                    motors={
+                        "joint_1": (1, "agilex_piper"),
+                        "joint_2": (2, "agilex_piper"),
+                        "joint_3": (3, "agilex_piper"),
+                        "joint_4": (4, "agilex_piper"),
+                        "joint_5": (5, "agilex_piper"),
+                        "joint_6": (6, "agilex_piper"),
+                        "gripper": (7, "agilex_piper"),
+                    },
+                )
+            )
         except ImportError as exc:  # pragma: no cover - hardware dependency
             raise PiperDaggerHardwareError("pyAgxArm/Piper motor support is unavailable") from exc
-
-        return PiperMotorsBus(
-            PiperMotorsBusConfig(
-                can_name=config.master_can_name,
-                motors={
-                    "joint_1": (1, "agilex_piper"),
-                    "joint_2": (2, "agilex_piper"),
-                    "joint_3": (3, "agilex_piper"),
-                    "joint_4": (4, "agilex_piper"),
-                    "joint_5": (5, "agilex_piper"),
-                    "joint_6": (6, "agilex_piper"),
-                    "gripper": (7, "agilex_piper"),
-                },
-            )
-        )
 
     @property
     def mode(self) -> PiperControlMode:

@@ -94,6 +94,9 @@ class Reachy2Robot(Robot):
         self.logs: dict[str, float] = {}
 
         self.joints_dict: dict[str, str] = self._generate_joints_dict()
+        self.gripper_action_keys = tuple(
+            k for k in ("l_gripper.pos", "r_gripper.pos") if k in self.joints_dict
+        )
 
     @property
     def observation_features(self) -> dict[str, Any]:

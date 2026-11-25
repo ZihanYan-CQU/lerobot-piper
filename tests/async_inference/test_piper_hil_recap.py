@@ -4,13 +4,14 @@ import json
 import time
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
-from lerobot.async_inference.client.piper_hil_recap import (
+from lerobot.async_inference.client.configs.collection_recap import RecapDatasetConfig
+from lerobot.async_inference.client.recording.rollout_recap import (
     RecapControlSample,
-    RecapDatasetConfig,
     RecapOutcome,
     RecapPhase,
     RecapRolloutRecorder,
@@ -45,6 +46,42 @@ def _make_recorder(tmp_path):
     config = RecapDatasetConfig(repo_id="test/recap", root=tmp_path / "dataset", use_videos=False)
     recorder = RecapRolloutRecorder(robot, lambda: sample[0], config)
     return recorder, sample
+
+
+def test_placeholder_uses_separate_driver_feedback_only_for_invalid_actions(tmp_path):
+    observe = Mock(return_value={"elbow.encoder_deg": 30.0})
+    read_positions = Mock(side_effect=[{"elbow.pos": 0.50}, {"elbow.pos": 0.52}])
+    robot = SimpleNamespace(
+        name="separate_encoders",
+        observation_features={"elbow.encoder_deg": float},
+        action_features={"elbow.pos": float},
+        cameras={},
+        get_observation=observe,
+        read_joint_positions=read_positions,
+    )
+    samples = iter(
+        (
+            RecapControlSample(RecapPhase.AUTONOMOUS),
+            RecapControlSample(RecapPhase.PAUSED, {"elbow.pos": 9.0}),
+            RecapControlSample(RecapPhase.INTERVENTION, {"elbow.pos": 0.7}),
+        )
+    )
+    config = RecapDatasetConfig(repo_id="test/recap", root=tmp_path / "dataset", use_videos=False)
+    recorder = RecapRolloutRecorder(robot, lambda: next(samples), config)
+    try:
+        recorder.begin_rollout("bend elbow", IDENTITY, {})
+        recorder.resume_capture()
+        for _ in range(3):
+            recorder._record_one()
+        assert recorder.finish_rollout("success") == 3
+    finally:
+        recorder.close()
+
+    assert observe.call_count == 3 and read_positions.call_count == 2
+    dataset = LeRobotDataset(config.repo_id, root=config.root)
+    assert [f["observation.state"].item() for f in dataset] == [30.0] * 3
+    assert [f["action"].item() for f in dataset] == pytest.approx([0.50, 0.52, 0.7])
+    assert [f["recap.action_valid"].item() for f in dataset] == [False, False, True]
 
 
 def test_full_rollout_parquet_roundtrip_and_outcome_sidecar(tmp_path):
@@ -273,7 +310,7 @@ def test_discard_cleans_partial_first_frame_images_and_allows_new_episode(tmp_pa
 
 
 def test_sidecar_publish_failure_after_dataset_commit_does_not_duplicate_episode(tmp_path, monkeypatch):
-    import lerobot.async_inference.client.piper_hil_recap as recorder_module
+    import lerobot.async_inference.client.recording.rollout_recap as recorder_module
 
     recorder, _ = _make_recorder(tmp_path)
     recorder.begin_rollout("task", IDENTITY, {})

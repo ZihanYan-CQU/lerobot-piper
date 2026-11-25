@@ -256,7 +256,14 @@ class RLinfPI05Pytorch(PI05Pytorch):
         mask = prefix_padding if self.config.rlt_use_mask else None
         # Call the wrapper, rather than encode_flat/loss directly, so PEFT's
         # trained modules_to_save copy and FSDP hooks participate normally.
-        return self.rlt_module(prefix_output, mask, mode=mode)
+        output = self.rlt_module(prefix_output, mask, mode=mode)
+        if mode == "loss" and mask is not None:
+            # The module's vector contains per-sample means. Weight these by
+            # valid token counts so PI05Policy.mean() equals RLinf's global
+            # valid-token MSE, including batches with different camera masks.
+            counts = mask.sum(-1).to(output)
+            output = output * counts * output.shape[0] / counts.sum().clamp_min(1)
+        return output
 
     @torch.no_grad()
     def extract_rlt_features(self, images, img_masks, tokens, masks):
@@ -265,8 +272,17 @@ class RLinfPI05Pytorch(PI05Pytorch):
 
     @torch.no_grad()
     def sample_actions_with_rlt_features(
-        self, images, img_masks, tokens, masks, *, noise=None, num_steps=None,
-        prev_chunk_left_over=None, inference_delay=0, execution_horizon=None,
+        self,
+        images,
+        img_masks,
+        tokens,
+        masks,
+        *,
+        noise=None,
+        num_steps=None,
+        prev_chunk_left_over=None,
+        inference_delay=0,
+        execution_horizon=None,
     ):
         """Extract z and a reference chunk from one observation-only prefix pass.
 
@@ -293,10 +309,14 @@ class RLinfPI05Pytorch(PI05Pytorch):
         prefix, padding, cache = prefill(images, img_masks, tokens, masks)
         z = self._rlt_forward(prefix, padding, tokens, mode="encode")
         actions = euler_integrate(
-            lambda x_t, timestep: denoise(padding, cache, x_t, timestep), noise, num_steps,
-            rtc_processor=self.rtc_processor, rtc_enabled=guided,
+            lambda x_t, timestep: denoise(padding, cache, x_t, timestep),
+            noise,
+            num_steps,
+            rtc_processor=self.rtc_processor,
+            rtc_enabled=guided,
             prev_chunk_left_over=prev_chunk_left_over,
-            inference_delay=inference_delay, execution_horizon=execution_horizon,
+            inference_delay=inference_delay,
+            execution_horizon=execution_horizon,
         )
         return actions, z
 

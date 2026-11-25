@@ -44,7 +44,9 @@ def test_shared_guided_sampler_matches_normal_sampler_and_keeps_single_prefix(
     actions, z = policy.predict_action_chunk_with_rlt_features(batch, noise=noise.clone(), **kwargs)
     assert len(calls) == 1
     torch.testing.assert_close(actions, expected, atol=1e-6, rtol=1e-5)
-    torch.testing.assert_close(z, expected_z, rtol=0, atol=0)
+    # Standalone fused kernels and the eager tracing backend can differ by a few FP32 ULPs.
+    z_tolerance = 1e-6 if compile_regions else 0
+    torch.testing.assert_close(z, expected_z, rtol=z_tolerance, atol=z_tolerance)
 
 
 def test_saved_coordinates_survive_later_observations_and_rtc_prefix_reanchors(tiny_networks):

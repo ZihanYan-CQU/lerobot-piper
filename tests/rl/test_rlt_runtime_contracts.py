@@ -73,10 +73,13 @@ def save_stage1(directory):
     original.postprocessor.save_pretrained(directory)
 
 
-def deployment_setup(saved, tmp_path, *, actor_checkpoint=None, warmstart=False, names=None):
+def deployment_setup(
+    saved, tmp_path, *, actor_checkpoint=None, warmstart=False, names=None, io_contract="vla_normalized"
+):
     cfg = SimpleNamespace(
         rlt=RLTServerConfig(
             enabled=True,
+            io_contract=io_contract,
             execution_horizon=2,
             prefix_steps=1,
             replay_dir=str(tmp_path),
@@ -100,8 +103,9 @@ def deployment_setup(saved, tmp_path, *, actor_checkpoint=None, warmstart=False,
 
 
 @pytest.mark.parametrize("actor_mode", ["none", "rtc", "stage2"])
+@pytest.mark.parametrize("io_contract", ["rlinf_env", "vla_normalized"])
 def test_remote_startup_inspects_weights_once_and_preserves_actor_loading(
-    tiny_networks, tmp_path, monkeypatch, actor_mode
+    tiny_networks, tmp_path, monkeypatch, actor_mode, io_contract
 ):
     saved, actor_path = tmp_path / "stage1", tmp_path / "actor"
     save_stage1(saved)
@@ -109,6 +113,7 @@ def test_remote_startup_inspects_weights_once_and_preserves_actor_loading(
     if actor_mode != "none":
         cfg = replace(
             actor_config(),
+            io_contract=io_contract,
             feature_model_id=checkpoint_fingerprint(saved),
             rtc_prefix_steps=int(actor_mode == "rtc"),
             input_features={},
@@ -129,6 +134,7 @@ def test_remote_startup_inspects_weights_once_and_preserves_actor_loading(
         tmp_path,
         actor_checkpoint=actor_path if source_actor else None,
         warmstart=actor_mode == "stage2",
+        io_contract=io_contract,
     )
     runtime = RemoteRLTServer(server, setup, None)
     try:

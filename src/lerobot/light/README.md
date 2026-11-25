@@ -4,8 +4,8 @@
 
 | 要查什么 | 文档 |
 | --- | --- |
-| 颜色与闪烁含义、各流程灯序、开关与单灯检查命令 | [使用与状态速查](../../../docs/workflows/tools/status-indicator.md) |
-| 模块分工、调用入口、协议及失败行为 | [实现结构](../../../docs/architecture/status-indicator.md) |
-| 缺依赖、USB / 权限、超时、亮度和旧灯色 | [问题排查](../../../docs/troubleshooting/status-indicator.md) |
+| 颜色与闪烁含义、各流程灯序、开关与单灯检查命令 | [使用与状态速查](../../../docs/tools.md#light) |
+| 模块分工、调用入口、协议及失败行为 | [实现结构](../../../docs/development/architecture.md#light) |
+| 缺依赖、USB / 权限、超时、亮度和旧灯色 | [问题排查](../../../docs/tools.md#light-problems) |
 
 正式实现为本目录的 `status_indicator.py`、`light_api.py`、`orvyn_device.py`。具体支持范围见使用文档，普通部署入口当前未统一接入。

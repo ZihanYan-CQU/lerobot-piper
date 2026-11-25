@@ -31,7 +31,11 @@ from lerobot.policies.pi05 import (  # noqa: E402
     PI05Policy,
     modeling_pi05 as legacy,  # noqa: E402
 )
-from lerobot.policies.pi05.rlinf import gemma, siglip  # noqa: E402
+from lerobot.policies.pi05.rlinf import (  # noqa: E402
+    gemma,
+    siglip,
+    utils as rlinf_utils,  # noqa: E402
+)
 from lerobot.policies.pi05.rlinf.checkpoint import to_rlinf_state_dict  # noqa: E402
 from lerobot.policies.rtc import RTCConfig  # noqa: E402
 from lerobot.utils.constants import (  # noqa: E402
@@ -128,6 +132,43 @@ def test_invalid_rlinf_configuration(kwargs):
 
 def test_legacy_configs_still_default_to_original_backend():
     assert PI05Config().backend == "lerobot"
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("operation", ["gelu_glu", "rope", "gated_residual"])
+def test_default_compiled_kernels_match_disabled_outputs_and_gradients(device, dtype, operation):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA is unavailable")
+    assert rlinf_utils.torch_compile_enabled()
+    generator = torch.Generator().manual_seed(17)
+    if operation == "rope":
+        function = gemma._apply_rope
+        shapes = [(2, 4, 2, 8)]
+        kwargs = {"positions": torch.arange(4, device=device).repeat(2, 1)}
+    else:
+        function = rlinf_utils.gelu_glu if operation == "gelu_glu" else gemma._gated_residual
+        shapes = [(2, 4, 8), (2, 4, 8)]
+        if operation == "gated_residual":
+            shapes.append((2, 1, 8))
+        kwargs = {}
+    compiled_inputs = [
+        torch.randn(shape, generator=generator).to(device=device, dtype=dtype).requires_grad_()
+        for shape in shapes
+    ]
+    eager_inputs = [value.detach().clone().requires_grad_() for value in compiled_inputs]
+    try:
+        actual = function(*compiled_inputs, **kwargs)
+        actual_grads = torch.autograd.grad(actual.float().sum(), compiled_inputs)
+        rlinf_utils.set_torch_compile(False)
+        expected = function(*eager_inputs, **kwargs)
+        expected_grads = torch.autograd.grad(expected.float().sum(), eager_inputs)
+        tolerance = 0.02 if dtype == torch.bfloat16 else 2e-5
+        torch.testing.assert_close(actual, expected, rtol=tolerance, atol=tolerance)
+        for actual_grad, expected_grad in zip(actual_grads, expected_grads, strict=True):
+            torch.testing.assert_close(actual_grad, expected_grad, rtol=tolerance, atol=tolerance)
+    finally:
+        rlinf_utils.set_torch_compile(True)
 
 
 def test_full_size_checkpoint_layout_matches_without_allocating_model_weights():

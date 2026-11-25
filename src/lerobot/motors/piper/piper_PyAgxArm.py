@@ -1,29 +1,10 @@
-import logging
-import threading
 import time
 import unicodedata
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from pyAgxArm import AgxArmFactory, ArmModel, PiperFW, create_agx_arm_config
+from lerobot.utils.import_utils import require_package
 
-def get_temp_color(temp: float, limit: float) -> str:
-    if limit <= 0:
-        return "white"
-    ratio = temp / limit
-    if ratio < 0.7:
-        return "#00FF00"  # 绿色
-    elif ratio < 0.85:
-        t = (ratio - 0.7) / 0.15
-        r = int(255 * t)
-        return f"#{r:02X}FF00"  # 绿→黄
-    elif ratio < 0.95:
-        t = (ratio - 0.85) / 0.10
-        g = int(255 * (1 - t))
-        return f"#FF{g:02X}00"  # 黄→红
-    else:
-        return "#FF0000"  # 红色
 
 def action_pos_dict_from_piper_read(raw: dict[str, Any]) -> dict[str, float]:
     """Convert `PiperMotorsBus.read()` output to LeRobot `joint_i.pos` (rad) and `gripper.pos` (m stroke)."""
@@ -90,8 +71,10 @@ class PiperMotorsBus:
     """
         对Piper SDK的二次封装
     """
-    def __init__(self, 
-                 config: PiperMotorsBusConfig):
+    def __init__(self, config: PiperMotorsBusConfig) -> None:
+        require_package("pyAgxArm", extra="piper")
+        from pyAgxArm import AgxArmFactory, ArmModel, PiperFW, create_agx_arm_config
+
         self.motors = config.motors
         self.cfg = create_agx_arm_config(robot=ArmModel.PIPER, firmeware_version=PiperFW.V189, channel=config.can_name)
         self.piper = AgxArmFactory.create_arm(self.cfg)
@@ -145,134 +128,16 @@ class PiperMotorsBus:
     ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
     '''
 
-    def temperature_monitor(self) -> dict[str,list]:
-            monitor_data = {
-                "joint_names": ["j1", "j2", "j3", "j4", "j5", "j6"],
-                "motor_temp": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],      # 电机温度
-                "driver_temp": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],    # 驱动器温度
-            }
-            try:
-                for i in range(1,7):
-                    status = self.piper.get_driver_states(i).msg
-                    monitor_data["motor_temp"][i-1] = status.motor_temp
-                    monitor_data["driver_temp"][i-1] = status.foc_temp
-            except:
-                pass
-            return monitor_data
+    def read_temperatures(self) -> dict[str, float]:
+        """Return the available motor and driver temperatures in degrees Celsius."""
+        temperatures = {}
+        for index in (1, 2, 3, 4, 5, 6):
+            sample = self.piper.get_driver_states(index)
+            if sample is not None and sample.msg is not None:
+                temperatures[f"joint_{index}.motor"] = float(sample.msg.motor_temp)
+                temperatures[f"joint_{index}.driver"] = float(sample.msg.foc_temp)
+        return temperatures
 
-    def temperature_monitor_loop(
-        self,
-        events: dict,
-        temperature_limit: float,
-        check_interval: float,
-        stop_event: threading.Event,
-        on_overheat: Callable[[float, float], None] | None = None,
-        display_temperature: bool = False,   # 是否持续在顶部显示温度
-    ):
-        """
-        守护线程：周期检查关节温度，超限则失能机器人并请求主循环退出。
-        """
-        logging.info("Temperature monitor started.")
-        root = None
-
-        if display_temperature:
-            try:
-                import tkinter as tk
-                root = tk.Tk()
-                root.title("关节温度监控")
-                root.attributes("-topmost", True)
-                root.configure(bg='black')
-
-                # 字体设置
-                font = ("SimHei", 20)
-                col_width = 10  # 每列宽度（字符数），确保对齐
-
-                # 创建标签引用字典，用于后续更新
-                temp_labels = {
-                    'motor': [],
-                    'driver': [],
-                    'header': []
-                }
-
-                # 第一行：表头（关节名称）
-                for col in range(6):  # 假设固定 6 个关节，可根据实际调整
-                    lbl = tk.Label(root, text="", font=font, bg='black', fg='white',
-                                width=col_width, anchor='center')
-                    lbl.grid(row=0, column=col, padx=2, pady=2)
-                    temp_labels['header'].append(lbl)
-
-                # 第二行：电机温度
-                for col in range(6):
-                    lbl = tk.Label(root, text="0.0", font=font, bg='black', fg='green',
-                                width=col_width, anchor='center')
-                    lbl.grid(row=1, column=col, padx=2, pady=2)
-                    temp_labels['motor'].append(lbl)
-
-                # 第三行：驱动器温度
-                for col in range(6):
-                    lbl = tk.Label(root, text="0.0", font=font, bg='black', fg='green',
-                                width=col_width, anchor='center')
-                    lbl.grid(row=2, column=col, padx=2, pady=2)
-                    temp_labels['driver'].append(lbl)
-
-                root.update()
-            except Exception as e:
-                logging.warning(f"无法创建 GUI 窗口（{e}）。")
-
-        while not stop_event.is_set():
-            try:
-                # 调用机器人自带的温度读取函数（并发安全）
-                monitor_data = self.temperature_monitor()
-
-                # 提取所有温度值（电机 + 驱动器）
-                joint_names = monitor_data.get("joint_names", [])
-                motor_temps = monitor_data.get("motor_temp", [])
-                driver_temps = monitor_data.get("driver_temp", [])
-                all_temps = motor_temps + driver_temps
-
-                if display_temperature:
-                    if joint_names and len(joint_names) == len(motor_temps) == len(driver_temps):
-                                # 更新表头（关节名称）
-                        for col, name in enumerate(joint_names):
-                            temp_labels['header'][col].config(text=name)
-                        # 更新电机温度
-                        for col, temp in enumerate(motor_temps):
-                            color = get_temp_color(temp, temperature_limit)
-                            temp_labels['motor'][col].config(text=f"{temp:.1f}", fg=color)
-                        # 更新驱动温度
-                        for col, temp in enumerate(driver_temps):
-                            color = get_temp_color(temp, temperature_limit)
-                            temp_labels['driver'][col].config(text=f"{temp:.1f}", fg=color)
-
-                    root.update()
-
-                if all_temps:
-                    max_temp = max(all_temps)
-                    if max_temp > temperature_limit:
-                        logging.error(
-                            f"温度 {max_temp:.1f}°C 抵近阈值 {temperature_limit}°C，3秒后启动从臂失能程序..."
-                        )
-                        if on_overheat is not None:
-                            try:
-                                on_overheat(max_temp, temperature_limit)
-                            except Exception as e:
-                                logging.warning(f"发送温度超限回调失败: {e}")
-                        time.sleep(3)
-                        # 调用失能方法（根据实际机器人 API 调整）
-                        self.safe_disconnect_follower(wait_time=10)
-                        events["stop_recording"] = True   # 通知主循环退出
-                        break
-            except Exception as e:
-                # 读取失败时记录警告，不终止线程
-                logging.warning(f"读取温度失败: {e}")
-            stop_event.wait(check_interval)
-
-        if root is not None:
-            try:
-                root.destroy()
-            except Exception:
-                pass
-        
     '''
     ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
     读取机械臂助力等级和示教器助力等级
@@ -553,6 +418,13 @@ class PiperMotorsBus:
         self.piper.electronic_emergency_stop()
         time.sleep(3)
         self.piper.reset()
+
+    def stop_on_fault(self) -> None:
+        """Send the stop command and release the CAN connection without a controller reset."""
+        try:
+            self.piper.electronic_emergency_stop()
+        finally:
+            self.piper.disconnect()
 
     '''
     ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -72,6 +72,7 @@ class RebotB601Follower(Robot):
         self.bus: MotorBridgeController | None = None
         self.motors: dict = {}
         self.motor_names = list(config.motor_can_ids.keys())
+        self.gripper_action_keys = (f"{GRIPPER_MOTOR}.pos",) if GRIPPER_MOTOR in self.motor_names else ()
         self.cameras = make_cameras_from_configs(config.cameras)
 
     @property

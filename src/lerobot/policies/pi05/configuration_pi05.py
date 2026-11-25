@@ -125,7 +125,7 @@ class PI05Config(PreTrainedConfig):
 
     # RL Token Stage 1. RLT reads detached, final-layer VLM prefix features.
     use_rlt: bool = False
-    rlt_training_mode: str = "frozen_vla"  # "frozen_vla" or "joint"
+    rlt_training_mode: str = "joint"  # RLinf Stage 1; "frozen_vla" is an optional local extension.
     rlt_alpha: float = 1.0  # Joint loss = RLT reconstruction + alpha * action loss.
     rlt_embed_dim: int = 2048
     rlt_prefix_seq_len: int = 1024

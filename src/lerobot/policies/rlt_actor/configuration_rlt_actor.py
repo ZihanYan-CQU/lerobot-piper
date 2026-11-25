@@ -4,7 +4,7 @@ import math
 from dataclasses import dataclass, field
 
 from lerobot.configs import FeatureType, NormalizationMode, PolicyFeature, PreTrainedConfig
-from lerobot.optim.optimizers import AdamWConfig
+from lerobot.optim.optimizers import AdamConfig
 from lerobot.utils.constants import ACTION, OBS_STATE
 
 OBS_RLT = "observation.rlt"
@@ -16,16 +16,17 @@ OBS_RTC_MASK = "observation.rtc_prefix_mask"
 @PreTrainedConfig.register_subclass("rlt_actor")
 @dataclass
 class RLTActorConfig(PreTrainedConfig):
-    """Actions and reference chunks use the frozen VLA's normalized action coordinates."""
+    """RLinf real-world uses raw proprio and postprocessed environment actions."""
 
     feature_model_id: str = ""
+    io_contract: str = "rlinf_env"
     z_dim: int = 2048
     proprio_dim: int = 7
     action_dim: int = 7
     execution_horizon: int = 10
-    reference_horizon: int = 50
+    reference_horizon: int = 20
     rtc_prefix_steps: int = 0
-    hidden_dims: tuple[int, ...] = (256, 256)
+    hidden_dims: tuple[int, ...] = (256, 256, 256)
     exploration_std: float = 0.002
     normalization_mapping: dict[str, NormalizationMode] = field(
         default_factory=lambda: {
@@ -38,6 +39,8 @@ class RLTActorConfig(PreTrainedConfig):
         super().__post_init__()
         if not self.feature_model_id.strip():
             raise ValueError("feature_model_id must identify an immutable Stage 1 checkpoint and processors")
+        if self.io_contract not in {"rlinf_env", "vla_normalized"}:
+            raise ValueError("io_contract must be 'rlinf_env' or the legacy 'vla_normalized' extension")
         for key in ("z_dim", "proprio_dim", "action_dim", "execution_horizon", "reference_horizon"):
             value = getattr(self, key)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -61,7 +64,9 @@ class RLTActorConfig(PreTrainedConfig):
         if self.n_obs_steps != 1 or self.use_peft:
             raise ValueError("RLT actor requires n_obs_steps=1 and use_peft=False")
         if any(mode != NormalizationMode.IDENTITY for mode in self.normalization_mapping.values()):
-            raise ValueError("RLT actor inputs/actions are already normalized by the frozen VLA")
+            raise ValueError(
+                "RLT actor preprocessing is owned by its saved io_contract; use identity processors"
+            )
         self.validate_features()
 
     def validate_features(self):
@@ -96,7 +101,7 @@ class RLTActorConfig(PreTrainedConfig):
         return None
 
     def get_optimizer_preset(self):
-        return AdamWConfig(lr=3e-4)
+        return AdamConfig(lr=3e-4)
 
     def get_scheduler_preset(self):
         return None

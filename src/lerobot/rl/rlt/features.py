@@ -117,12 +117,15 @@ class ActionCoordinates:
     normalizer: object
     postprocessor: object
     device: torch.device
+    environment_actions: bool = False
 
     @torch.no_grad()
     def normalize(self, absolute_action):
         action = torch.as_tensor(absolute_action).detach().to(self.device, torch.float32)
         if action.shape != (self.action_dim,) or not torch.isfinite(action).all():
             raise ValueError("Executed action must be a finite action_dim vector")
+        if self.environment_actions:
+            return action.cpu().clone()
         action = action[None]
         if self.anchor is not None:
             action = to_relative_actions(action, self.anchor, self.mask)
@@ -143,6 +146,8 @@ class ActionCoordinates:
             or not torch.isfinite(normalized).all()
         ):
             raise ValueError("Actions must be a finite (steps, action_dim) tensor")
+        if self.environment_actions:
+            return normalized.detach().float().cpu().clone()
         actions = self.postprocessor(normalized.to(self.device)[None])[0].detach().float().cpu().clone()
         if actions.shape != normalized.shape or not torch.isfinite(actions).all():
             raise ValueError("Postprocessed actions are invalid")
@@ -282,6 +287,9 @@ class FrozenRLTFeatures:
     @torch.no_grad()
     def encode(self, raw_batch: dict, *, committed_prefix=None) -> dict:
         self._has_observation = False
+        raw_proprio = torch.as_tensor(raw_batch[OBS_STATE]).detach().float().clone()
+        if raw_proprio.ndim == 2 and raw_proprio.shape[0] == 1:
+            raw_proprio = raw_proprio[0]
         batch = self.preprocessor(raw_batch)
         coordinates = self._capture_coordinates()
         prefix = torch.zeros(self.config.execution_horizon, self.config.action_dim)
@@ -304,10 +312,20 @@ class FrozenRLTFeatures:
         reference, z = self.policy.predict_action_chunk_with_rlt_features(batch, **kwargs)
         if reference.shape[0] != 1 or z.shape[0] != 1 or batch[OBS_STATE].shape[0] != 1:
             raise ValueError("A fixed-window feature adapter owns exactly one environment")
+        reference = reference[0, : self.config.reference_horizon]
+        proprio = batch[OBS_STATE][0]
+        if self.config.io_contract == "rlinf_env":
+            # RLinf EvalTaskMixin.extract_rlt_obs applies output_transform to
+            # reference actions and uses the selected raw real-world state.
+            reference = coordinates.decode(reference)
+            proprio = raw_proprio
+            coordinates = replace(coordinates, environment_actions=True)
+            if committed_prefix is not None:
+                prefix[: self.config.rtc_prefix_steps] = committed_prefix.cpu()
         state = {
             OBS_RLT: z[0],
-            OBS_STATE: batch[OBS_STATE][0],
-            OBS_REFERENCE: reference[0, : self.config.reference_horizon],
+            OBS_STATE: proprio,
+            OBS_REFERENCE: reference,
         }
         if self.config.rtc_prefix_steps:
             state[OBS_RTC_PREFIX], state[OBS_RTC_MASK] = prefix, mask
@@ -349,7 +367,7 @@ class FrozenRLTFeatures:
 
     @torch.no_grad()
     def normalize_executed(self, absolute_action: torch.Tensor) -> torch.Tensor:
-        """Map the actual sent command back using the window's original raw-state anchor."""
+        """Map the sent command into this window's saved learner coordinate contract."""
         if not self._has_observation:
             raise RuntimeError("No start-of-window action coordinates are available")
         return self._coordinates.normalize(absolute_action)

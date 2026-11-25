@@ -1,0 +1,109 @@
+{
+  "reference_commit": "cce237cbe8ae6f2887766056998369e1694bbbfd",
+  "openpi_wheel_sha256": "e7b8e6e61d575487bce63e89dee5e7af7834904ee07152bcbbd5b58c06e4c47d",
+  "sources": {
+    "gemma": "08fd8d750519f0fb44fc5173311e50a30f4c8f32c02e51244b4f8e47b32cd52f",
+    "pi0": "0c7b9f1de02ed886da49035e3fa1b38efea46eb6209489cb4f594f777f97b70c",
+    "images": "6a44e91be2d7a724c6140d2cc98ed0a631b8d38bbb29f63b380a0a19f903bbf6",
+    "resize": "0f8fcb355288119e56acb56d550c1cc1f3a9edddceb0dc5b319f955943ef7767",
+    "tokenizer": "965be8b3c393a6811875bbc32da9e01a5d01cc2f87802de801cf7293e049748c",
+    "transforms": "a1b94e9e72849a18834778f229c6bb389a495eb7fbe0aa800edea728b9424ff4",
+    "cfg": "41312d95e0279a877c62ec6abc1256e5b0a166e1c9caf597ae6dd6ed8aedbc49"
+  },
+  "torch": "2.11.0+cu128",
+  "transformers": "4.53.2",
+  "scope": "tiny FP32 CPU conformance; no pretrained-model or robot-quality claim",
+  "test_adaptations": [
+    "Tiny vision/text/expert widths and depths, plus a locally trained Gemma-compatible SentencePiece tokenizer",
+    "Deterministic synthetic initial weights, images, actions, noise, times, and condition-routing draws",
+    "Preprocessing augmentation explicitly enabled or disabled per case",
+    "Dimension-32 cases use the original upstream loss; dimension-7 cases apply the Piper valid-element objective to upstream velocities",
+    "CPU FP32 with nonzero learning rates, no warmup, and no distributed worker",
+    "Outer PI0 checkpointing disabled; upstream expert retains its own forced training checkpointing"
+  ],
+  "optimizer": {
+    "name": "AdamW",
+    "learning_rate": 1e-05,
+    "betas": [
+      0.9,
+      0.95
+    ],
+    "eps": 1e-08,
+    "weight_decay": 1e-10,
+    "grad_clip": 1.0
+  },
+  "cases": {
+    "full": {
+      "action_dim": 32,
+      "augment": false,
+      "loss": 1.2527233362197876,
+      "upstream_unmasked_loss": 1.2527233362197876,
+      "grad_norm": 1.0059438943862915,
+      "gradient_tensors": 85,
+      "routing": {
+        "conditional_count": 1,
+        "unconditional_count": 2,
+        "positive_label_count": 2,
+        "negative_label_count": 1,
+        "positive_conditional_count": 1,
+        "positive_unconditional_count": 1,
+        "negative_conditional_count": 0,
+        "negative_unconditional_count": 1
+      }
+    },
+    "masked": {
+      "action_dim": 7,
+      "augment": false,
+      "loss": 1.617403507232666,
+      "upstream_unmasked_loss": 1.1004832983016968,
+      "grad_norm": 2.886756658554077,
+      "gradient_tensors": 85,
+      "routing": {
+        "conditional_count": 1,
+        "unconditional_count": 2,
+        "positive_label_count": 2,
+        "negative_label_count": 1,
+        "positive_conditional_count": 1,
+        "positive_unconditional_count": 1,
+        "negative_conditional_count": 0,
+        "negative_unconditional_count": 1
+      }
+    },
+    "augmented": {
+      "action_dim": 7,
+      "augment": true,
+      "loss": 1.6175767183303833,
+      "upstream_unmasked_loss": 1.1005526781082153,
+      "grad_norm": 2.887131929397583,
+      "gradient_tensors": 85,
+      "routing": {
+        "conditional_count": 1,
+        "unconditional_count": 2,
+        "positive_label_count": 2,
+        "negative_label_count": 1,
+        "positive_conditional_count": 1,
+        "positive_unconditional_count": 1,
+        "negative_conditional_count": 0,
+        "negative_unconditional_count": 1
+      }
+    },
+    "time_boundary": {
+      "action_dim": 32,
+      "augment": false,
+      "loss": 1.2524715662002563,
+      "upstream_unmasked_loss": 1.2524715662002563,
+      "grad_norm": 1.0064486265182495,
+      "gradient_tensors": 85,
+      "routing": {
+        "conditional_count": 1,
+        "unconditional_count": 2,
+        "positive_label_count": 2,
+        "negative_label_count": 1,
+        "positive_conditional_count": 1,
+        "positive_unconditional_count": 1,
+        "negative_conditional_count": 0,
+        "negative_unconditional_count": 1
+      }
+    }
+  }
+}

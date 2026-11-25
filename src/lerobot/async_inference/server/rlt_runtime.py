@@ -8,6 +8,7 @@ from queue import Empty, Queue
 
 from lerobot.policies.rlt_actor import RLTActorConfig, RLTActorPolicy
 from lerobot.rl.rlt.features import FrozenRLTFeatures
+from lerobot.rl.rlt.online import RLTOnlineLearner
 from lerobot.rl.rlt.replay import FixedWindowReplayBuffer, replay_spec
 from lerobot.rl.rlt.rtc import RLTOverlapPlanner, warmstart_rtc_actor
 from lerobot.utils.constants import OBS_STATE
@@ -55,6 +56,7 @@ class RemoteRLTServer:
                 raise ValueError("Robot action order must match saved Stage 1 action_feature_names")
             actor_cfg = RLTActorConfig(
                 feature_model_id=identity,
+                io_contract=cfg.io_contract,
                 z_dim=source.rlt_embed_dim,
                 proprio_dim=source.input_features[OBS_STATE].shape[0],
                 action_dim=source.output_features["action"].shape[0],
@@ -107,7 +109,25 @@ class RemoteRLTServer:
             context.send_initial_metadata(
                 ((IMAGE_TRANSPORT_METADATA_KEY, image_transport_metadata(self.image_plan)),)
             )
-        self.replay = FixedWindowReplayBuffer(actor_cfg, capacity=cfg.replay_capacity)
+        self.replay = FixedWindowReplayBuffer(actor_cfg, capacity=cfg.replay_capacity, seed=cfg.online.seed)
+        self.learner = None
+        self.work_available = threading.Event()
+        self._online_version = -1
+        self._online_closed = False
+        self._rollout_actor = actor
+        if cfg.online.enabled:
+            self.learner = RLTOnlineLearner(
+                self.replay,
+                cfg.online,
+                actor=actor,
+                require_rollout_ack=True,
+                on_snapshot=self.work_available.set,
+            )
+            self.replay = self.learner.replay
+            self._rollout_actor = copy.deepcopy(self.learner.algorithm.policy).to(setup.policy.device).eval()
+            # The inference owner installs only an available learner snapshot,
+            # including on resume. Otherwise collection keeps using the frozen VLA.
+            actor = None
         self.planner = RLTOverlapPlanner(
             self.features,
             self.replay,
@@ -115,6 +135,7 @@ class RemoteRLTServer:
             session=setup.session,
             journal_dir=Path(cfg.replay_dir) / setup.session,
             policy_version=cfg.actor_version,
+            episode_id_offset=self.replay.next_episode_id if cfg.online.resume_checkpoint else 0,
         )
         self.setup, self.server = setup, server
         self.lock = threading.RLock()
@@ -126,13 +147,15 @@ class RemoteRLTServer:
         self.latest_generation = -1
         self.failed = None
         self.thread = threading.Thread(target=self._run, name="RemoteRLTInference", daemon=True)
+        if self.learner is not None:
+            self.learner.start()
         self.thread.start()
 
     def submit(self, request):
         if not isinstance(request, RLTRequest) or request.session != self.setup.session:
             raise ValueError("RLT request belongs to a different session")
         with self.changed:
-            if self.stop_event.is_set() or self.failed:
+            if self.stop_event.is_set() or self.failed is not None:
                 raise RuntimeError("RLT worker stopped or failed")
             if request.generation < self.latest_generation:
                 raise ValueError("Stale RLT generation")
@@ -143,13 +166,34 @@ class RemoteRLTServer:
                 self.latest_generation = request.generation
             self.busy = True
             self.requests.put_nowait(copy.deepcopy(request))
+            self.work_available.set()
+
+    def _sync_online_actor(self):
+        if self.learner is None:
+            return
+        snapshot = self.learner.snapshot(after_version=self._online_version)
+        if snapshot is not None:
+            # Only the inference owner installs weights, between inference calls.
+            # The executing plan/receipt keeps its original actions and version.
+            self._rollout_actor.load_rollout_weights(snapshot)
+            self.planner.actor = self._rollout_actor
+            self.planner.policy_version = snapshot["version"]
+            self._online_version = snapshot["version"]
+            self.learner.acknowledge_snapshot(snapshot["version"])
 
     def _run(self):
         try:
             while not self.stop_event.is_set():
+                # Clear before checking both sources so a concurrent publication
+                # or request cannot lose its wakeup. Idle rollout owners can sync
+                # weights without waiting for another episode/request.
+                self.work_available.clear()
+                self._sync_online_actor()
                 try:
-                    request = self.requests.get(timeout=0.1)
+                    request = self.requests.get_nowait()
                 except Empty:
+                    if not self.stop_event.is_set():
+                        self.work_available.wait()
                     continue
                 observation = prepare_remote_observation(
                     request.observation,
@@ -166,6 +210,8 @@ class RemoteRLTServer:
                     ),
                     commit_guard=self.lock,
                 )
+                if self.learner is not None and not request.dry_run:
+                    self.learner.notify_replay()
                 with self.changed:
                     if not self.stop_event.is_set():
                         self.result = result
@@ -194,7 +240,13 @@ class RemoteRLTServer:
     def close(self):
         with self.changed:
             self.stop_event.set()
+            self.work_available.set()
             self.changed.notify_all()
         self.thread.join(timeout=30)
         if self.thread.is_alive():
             raise RuntimeError("RLT worker did not stop; refusing a concurrent GPU owner")
+        if self.learner is not None and not self._online_closed:
+            destination = Path(self.learner.config.checkpoint_dir) / self.setup.session / "final"
+            self.learner.close(checkpoint=destination)
+            self._online_closed = True
+            self.server.logger.info("RLT online learner checkpoint saved to %s", destination)

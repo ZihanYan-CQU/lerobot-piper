@@ -1541,7 +1541,12 @@ class PI05Policy(PreTrainedPolicy):
 
     @torch.no_grad()
     def predict_action_chunk_with_rlt_features(
-        self, batch: dict[str, Tensor], *, noise=None, num_steps=None, **rtc_kwargs,
+        self,
+        batch: dict[str, Tensor],
+        *,
+        noise=None,
+        num_steps=None,
+        **rtc_kwargs,
     ):
         """Return (normalized reference chunk, z_rl) sharing a single VLM prefix pass.
 
@@ -1553,8 +1558,13 @@ class PI05Policy(PreTrainedPolicy):
         self.eval()
         images, img_masks = self._preprocess_images(batch)
         actions, z = self.model.sample_actions_with_rlt_features(
-            images, img_masks, batch[OBS_LANGUAGE_TOKENS], batch[OBS_LANGUAGE_ATTENTION_MASK],
-            noise=noise, num_steps=num_steps, **rtc_kwargs,
+            images,
+            img_masks,
+            batch[OBS_LANGUAGE_TOKENS],
+            batch[OBS_LANGUAGE_ATTENTION_MASK],
+            noise=noise,
+            num_steps=num_steps,
+            **rtc_kwargs,
         )
         dim = self.config.output_features[ACTION].shape[0]
         return actions[:, :, :dim], z
@@ -1638,7 +1648,10 @@ class PI05Policy(PreTrainedPolicy):
 
         # Truncate losses to actual action dimensions
         original_action_dim = self.config.output_features[ACTION].shape[0]
-        losses = losses[:, :, :original_action_dim]
+        # RLinf Stage 1 SFT includes the model's padded action channels in
+        # flow-matching MSE. Ordinary LeRobot training keeps its existing loss.
+        if not self.config.use_rlt:
+            losses = losses[:, :, :original_action_dim]
 
         loss_per_dim = _reduce_training_rtc_loss(
             losses, prefix_mask, reduction="per_dim", action_is_pad=action_is_pad

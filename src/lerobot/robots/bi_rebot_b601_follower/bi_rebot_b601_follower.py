@@ -23,6 +23,7 @@ from lerobot.utils.decorators import check_if_not_connected
 
 from ..rebot_b601_follower import RebotB601Follower, RebotB601FollowerRobotConfig
 from ..robot import Robot
+from ..utils import bimanual_gripper_action_keys
 from .config_bi_rebot_b601_follower import BiRebotB601FollowerConfig
 
 logger = logging.getLogger(__name__)
@@ -98,6 +99,7 @@ class BiRebotB601Follower(BimanualMixin, Robot):
 
         self.left_arm = RebotB601Follower(left_arm_config)
         self.right_arm = RebotB601Follower(right_arm_config)
+        self.gripper_action_keys = bimanual_gripper_action_keys(self.left_arm, self.right_arm)
 
         # Only for compatibility with parts of the codebase that expect `robot.cameras`.
         self.cameras = {**self.left_arm.cameras, **self.right_arm.cameras}

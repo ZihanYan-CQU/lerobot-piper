@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "sources": [
+    {
+      "dataset_root": "/absolute/path/to/closed-recap-dataset",
+      "prepared_dir": "/absolute/path/to/reviewed-stage-two-output"
+    }
+  ]
+}

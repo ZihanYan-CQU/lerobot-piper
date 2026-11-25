@@ -38,7 +38,7 @@ def main():
     parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument("--hidden-dims", type=int, nargs="+")
     parser.add_argument("--discount", type=float, default=None, help="Per-policy-step gamma; new run only")
-    parser.add_argument("--seed", type=int, default=1000)
+    parser.add_argument("--seed", type=int, default=1234)
     args = parser.parse_args()
     if args.steps < 1 or args.batch_size < 1:
         parser.error("steps and batch-size must be positive")
@@ -62,8 +62,8 @@ def main():
             metadata = shards[0]
         data = torch.load(metadata, map_location="cpu", weights_only=True)
         config = RLTActorConfig(
-            **data["spec"],
-            hidden_dims=tuple(args.hidden_dims or (256, 256)),
+            **(data["spec"] | {"io_contract": data["spec"].get("io_contract", "vla_normalized")}),
+            hidden_dims=tuple(args.hidden_dims or (256, 256, 256)),
             device=args.device,
             push_to_hub=False,
         )
@@ -85,7 +85,7 @@ def main():
             policy if policy is not None else RLTActorPolicy(config),
             RLTACConfig(
                 policy_config=config,
-                discount=0.99 if args.discount is None else args.discount,
+                discount=0.96 if args.discount is None else args.discount,
             ),
         )
     if not len(replay):

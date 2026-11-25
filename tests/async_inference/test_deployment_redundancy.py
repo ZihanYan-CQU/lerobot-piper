@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-import lerobot.async_inference.client.robot_client_deployment as client_module
+import lerobot.async_inference.client.runtime.deployment as client_module
 import lerobot.async_inference.server.policy_server_deployment as server_module
 from lerobot.async_inference.server.policy_server_dagger import PolicyServerDagger, PolicyServerDaggerConfig
 from lerobot.async_inference.server.policy_server_deployment import (

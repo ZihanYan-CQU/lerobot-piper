@@ -107,8 +107,15 @@ class PIPERLeader(Teleoperator):
         self._is_connected = False
         print('└' + '─' * (self.bus.LOG_END_LENGTH - 2) + '┘')
 
-    def temperature_monitor(self) -> dict[str,list]:
-        return self.bus.temperature_monitor()
+    def read_temperatures(self) -> dict[str, float]:
+        return self.bus.read_temperatures()
+
+    def stop_on_fault(self) -> None:
+        """Release the leader without issuing a linked homing command."""
+        try:
+            self.bus.stop_on_fault()
+        finally:
+            self._is_connected = False
 
     def electronic_emergency_stop(self) -> None:
         self.bus.electronic_emergency_stop()

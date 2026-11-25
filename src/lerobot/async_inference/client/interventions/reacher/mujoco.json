@@ -1,0 +1,15 @@
+{
+  "robot": {
+    "type": "mujoco_reacher"
+  },
+  "intervention": {
+    "type": "teleoperator",
+    "teleop": {
+      "type": "scripted_reacher"
+    },
+    "alignment_tolerance": {
+      "shoulder.pos": 0.18,
+      "elbow.pos": 0.15
+    }
+  }
+}

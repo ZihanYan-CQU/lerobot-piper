@@ -20,8 +20,9 @@ class GuiLauncherTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="lerobot-gui-launchers-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name) / "project with spaces"
-        self.utils = self.root / "utils"
-        self.utils.mkdir(parents=True)
+        self.tool_dir = self.root / "src/lerobot/yzh/github_upload"
+        self.tool_dir.mkdir(parents=True)
+        (self.root / "pyproject.toml").write_text("[project]\nname = 'launcher-test'\n")
         self.log = self.root / "calls.jsonl"
         self.probe = self.root / "fake-python"
         self.probe.write_text(
@@ -37,7 +38,7 @@ class GuiLauncherTests(unittest.TestCase):
         project_python = self.root / ".venv/bin/python"
         project_python.parent.mkdir(parents=True)
         project_python.symlink_to(self.probe)
-        shutil.copyfile(ROOT / "utils/github_upload_gui.sh", self.utils / "github_upload_gui.sh")
+        shutil.copyfile(ROOT / "src/lerobot/yzh/github_upload/start.sh", self.tool_dir / "start.sh")
         self.environment = dict(os.environ)
         self.environment.pop("GITHUB_UPLOAD_PYTHON", None)
         self.environment.update(
@@ -52,7 +53,7 @@ class GuiLauncherTests(unittest.TestCase):
 
     def launch(self):
         return subprocess.run(
-            ["/bin/bash", str(self.utils / "github_upload_gui.sh"), "--demo"],
+            ["/bin/bash", str(self.tool_dir / "start.sh"), "--demo"],
             cwd=self.root.parent,
             env=self.environment,
             capture_output=True,
@@ -79,9 +80,7 @@ class GuiLauncherTests(unittest.TestCase):
         ]
         self.assertEqual(probe["args"][: len(expected)], expected)
         self.assertEqual(probe["args"][len(expected) : len(expected) + 2], ["python", "-c"])
-        self.assertEqual(
-            launch["args"], [*expected, "python", str(self.utils / "github_upload_gui.py"), "--demo"]
-        )
+        self.assertEqual(launch["args"], [*expected, "python", str(self.tool_dir / "upload.py"), "--demo"])
         for call in (probe, launch):
             self.assertTrue(all(call["env"][name] is None for name in POLLUTANTS))
             self.assertEqual(call["env"]["PYTHONNOUSERSITE"], "1")
@@ -132,7 +131,9 @@ class GuiLauncherTests(unittest.TestCase):
         for call in self.calls():
             self.assertIsNone(call["env"]["CONDA_PREFIX"])
             self.assertIsNone(call["env"]["VIRTUAL_ENV"])
-            self.assertEqual(call["env"]["PATH"].split(":"), [str(self.root / ".venv/bin"), "/usr/bin", "/bin"])
+            self.assertEqual(
+                call["env"]["PATH"].split(":"), [str(self.root / ".venv/bin"), "/usr/bin", "/bin"]
+            )
 
     def test_missing_project_environment_does_not_search_other_environments(self):
         (self.root / ".venv/bin/python").unlink()

@@ -13,21 +13,25 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import lerobot.async_inference.client.piper_hil_dagger as dagger_module
-from lerobot.async_inference.client.piper_hil_dagger import (
+import lerobot.async_inference.client.recording.corrections as recording_module
+from lerobot.async_inference.client.configs.dagger import DaggerDatasetConfig
+from lerobot.async_inference.client.interventions import InterventionRobot
+from lerobot.async_inference.client.interventions.piper.bridge import (
     PIPER_ACTION_KEYS,
     PIPER_EXPERT_CONTROL_IDS,
     PIPER_POSE_FEEDBACK_IDS,
-    DaggerCorrectionRecorder,
-    DaggerDatasetConfig,
-    PiperCANBridgeDagger,
-    PiperControlMode,
-    PiperDaggerController,
-    PiperDaggerHardwareConfig,
-    PiperDaggerHardwareError,
-    PiperDaggerRobotProxy,
+    PiperCANBridge,
     PiperHandoverAlignmentError,
+    PiperHardwareError,
 )
+from lerobot.async_inference.client.interventions.piper.config import PiperHardwareConfig
+from lerobot.async_inference.client.interventions.piper.controller import (
+    PiperControlMode,
+    PiperInterventionController,
+)
+from lerobot.async_inference.client.recording.corrections import DaggerCorrectionRecorder
+from lerobot.motors.piper.piper_PyAgxArm import PiperMotorsBus
+from lerobot.robots.piper_follower import PIPERFollower
 from lerobot.utils.constants import ACTION, DEFAULT_FEATURES, OBS_STR
 from lerobot.utils.feature_utils import hw_to_dataset_features
 
@@ -37,6 +41,8 @@ def _pose(value: float) -> dict[str, float]:
 
 
 class _FakeBus:
+    stop_on_fault = PiperMotorsBus.stop_on_fault
+
     def __init__(
         self,
         name: str,
@@ -54,6 +60,7 @@ class _FakeBus:
             get_firmware=lambda: {"software_version": firmware},
             get_joint_enable_status=lambda _joint: True,
             enable=lambda: True,
+            electronic_emergency_stop=lambda: self.events.append(f"{self.name}:stop"),
             disconnect=lambda: self.events.append(f"{self.name}:disconnect"),
         )
 
@@ -142,6 +149,7 @@ class _FakePiperRobot:
     name = "piper_follower"
     action_features = dict.fromkeys(PIPER_ACTION_KEYS, float)
     observation_features = dict.fromkeys(PIPER_ACTION_KEYS, float)
+    stop_on_fault = PIPERFollower.stop_on_fault
 
     def __init__(self, bus):
         self.bus = bus
@@ -161,7 +169,7 @@ def test_can_bridge_forwards_only_physical_standard_control_frames():
         is_fd=False,
         arbitration_id=0x151,
     )
-    assert PiperCANBridgeDagger.should_forward(valid)
+    assert PiperCANBridge.should_forward(valid)
 
     for update in (
         {"is_rx": False},
@@ -175,7 +183,25 @@ def test_can_bridge_forwards_only_physical_standard_control_frames():
         {"arbitration_id": 0x15A},
     ):
         message = SimpleNamespace(**{**vars(valid), **update})
-        assert not PiperCANBridgeDagger.should_forward(message)
+        assert not PiperCANBridge.should_forward(message)
+
+
+def test_bridge_close_releases_follower_socket_even_if_master_socket_fails():
+    closed = []
+    bridge = PiperCANBridge("master", "follower")
+
+    def close_master():
+        assert not bridge._enabled.is_set()
+        closed.append("master")
+        raise OSError("master socket shutdown failed")
+
+    bridge._enabled.set()
+    bridge._master_bus = SimpleNamespace(shutdown=close_master)
+    bridge._follower_bus = SimpleNamespace(shutdown=lambda: closed.append("follower"))
+    with pytest.raises(OSError, match="master socket shutdown failed"):
+        bridge.close()
+    bridge.close()
+    assert closed == ["master", "follower"]
 
 
 @pytest.mark.parametrize("previously_enabled", [False, True])
@@ -217,7 +243,7 @@ def test_can_bridge_enable_drops_an_old_frame_already_taken_out_of_receive_queue
         "can_master": SimpleNamespace(recv=recv),
         "can_follower": SimpleNamespace(send=lambda message, timeout: sent.put(message)),
     }
-    bridge = PiperCANBridgeDagger(
+    bridge = PiperCANBridge(
         "can_master",
         "can_follower",
         can_module=SimpleNamespace(Message=SimpleNamespace),
@@ -288,7 +314,7 @@ def test_can_bridge_disable_is_a_hard_boundary_for_inflight_send():
     send_bus = SendBus()
     bus_by_channel = {"can_master": receive_bus, "can_follower": send_bus}
     can_module = SimpleNamespace(Message=FakeMessage)
-    bridge = PiperCANBridgeDagger(
+    bridge = PiperCANBridge(
         "can_master",
         "can_follower",
         can_module=can_module,
@@ -360,7 +386,7 @@ def test_can_bridge_forwards_absolute_gripper_width_without_offset(raw_width_um)
     receive_bus = ReceiveBus()
     send_bus = SendBus()
     bus_by_channel = {"can_master": receive_bus, "can_follower": send_bus}
-    bridge = PiperCANBridgeDagger(
+    bridge = PiperCANBridge(
         "can_master",
         "can_follower",
         can_module=SimpleNamespace(Message=FakeMessage),
@@ -403,7 +429,7 @@ def test_can_bridge_waits_for_fresh_feedback_on_master_channel():
         opened_channels.append(kwargs["channel"])
         return MonitorBus()
 
-    bridge = PiperCANBridgeDagger(
+    bridge = PiperCANBridge(
         "can_master",
         "can_follower",
         can_module=SimpleNamespace(),
@@ -442,7 +468,7 @@ def test_can_bridge_opens_monitor_before_mode_switch_and_waits_for_complete_expe
         events.append("monitor:open")
         return MonitorBus()
 
-    bridge = PiperCANBridgeDagger(
+    bridge = PiperCANBridge(
         "can_master",
         "can_follower",
         can_module=SimpleNamespace(),
@@ -464,7 +490,7 @@ def test_can_bridge_opens_monitor_before_mode_switch_and_waits_for_complete_expe
 
     assert bridge.wait_for_master_alignment(
         _pose(0.0),
-        PiperDaggerHardwareConfig(handover_alignment_timeout_s=0.1),
+        PiperHardwareConfig(handover_alignment_timeout_s=0.1),
         trigger=switch_mode,
     ) == _pose(0.0)
     assert events == ["monitor:open", "master:leader", "monitor:shutdown"]
@@ -483,7 +509,7 @@ def test_can_bridge_reports_missing_expert_control_frames():
         def shutdown(self):
             pass
 
-    bridge = PiperCANBridgeDagger(
+    bridge = PiperCANBridge(
         "can_master",
         "can_follower",
         receive_timeout_s=0.001,
@@ -501,10 +527,10 @@ def test_can_bridge_reports_missing_expert_control_frames():
             )
         )
 
-    with pytest.raises(PiperDaggerHardwareError, match=r"missing 0x159"):
+    with pytest.raises(PiperHardwareError, match=r"missing 0x159"):
         bridge.wait_for_master_alignment(
             _pose(0.0),
-            PiperDaggerHardwareConfig(handover_alignment_timeout_s=0.01),
+            PiperHardwareConfig(handover_alignment_timeout_s=0.01),
             trigger=lambda: None,
         )
 
@@ -525,7 +551,7 @@ def _pose_monitor_bridge(messages, *, channel="can_master", frame_ids=PIPER_EXPE
         assert [entry["can_id"] for entry in kwargs["can_filters"]] == list(frame_ids)
         return Monitor()
 
-    return PiperCANBridgeDagger(
+    return PiperCANBridge(
         "can_master",
         "can_follower",
         receive_timeout_s=0.001,
@@ -568,7 +594,7 @@ def test_takeover_monitor_rejects_local_echo_even_if_it_matches_the_reference():
     with pytest.raises(PiperHandoverAlignmentError, match="gripper_error=0.0433 m"):
         bridge.wait_for_master_alignment(
             _monitor_pose(),
-            PiperDaggerHardwareConfig(handover_alignment_timeout_s=0.02, handover_gripper_settle_s=0.005),
+            PiperHardwareConfig(handover_alignment_timeout_s=0.02, handover_gripper_settle_s=0.005),
             trigger=trigger,
         )
 
@@ -584,7 +610,7 @@ def test_takeover_monitor_does_not_accept_brief_alignment_before_physical_closur
     with pytest.raises(PiperHandoverAlignmentError, match="last_leader_gripper=0.0000 m"):
         bridge.wait_for_master_alignment(
             _monitor_pose(),
-            PiperDaggerHardwareConfig(handover_alignment_timeout_s=0.02, handover_gripper_settle_s=0.005),
+            PiperHardwareConfig(handover_alignment_timeout_s=0.02, handover_gripper_settle_s=0.005),
             trigger=trigger,
         )
 
@@ -598,15 +624,15 @@ def test_takeover_monitor_rejects_angle_mode_and_zeroing_commands(status, zero):
         data = bytes(6) + bytes([status, zero])
         messages.put(SimpleNamespace(arbitration_id=0x159, is_rx=True, data=data))
 
-    with pytest.raises(PiperDaggerHardwareError, match="width-mode gripper frames without zeroing"):
-        bridge.wait_for_master_alignment(_monitor_pose(), PiperDaggerHardwareConfig(), trigger=trigger)
+    with pytest.raises(PiperHardwareError, match="width-mode gripper frames without zeroing"):
+        bridge.wait_for_master_alignment(_monitor_pose(), PiperHardwareConfig(), trigger=trigger)
 
 
 def test_incomplete_physical_master_feedback_cannot_pass_alignment():
     messages = queue.Queue()
     bridge = _pose_monitor_bridge(messages, frame_ids=PIPER_POSE_FEEDBACK_IDS)
     messages.put(SimpleNamespace(arbitration_id=0x2A8, is_rx=True, data=bytes(8)))
-    with pytest.raises(PiperDaggerHardwareError, match="missing 0x2A5, 0x2A6, 0x2A7"):
+    with pytest.raises(PiperHardwareError, match="missing 0x2A5, 0x2A6, 0x2A7"):
         bridge.read_master_feedback_pose(0.01)
 
 
@@ -616,9 +642,9 @@ def test_controller_mirrors_one_filtered_mit_command_and_orders_handover():
     master_bus = _FakeBus("master", events)
     bridge = _FakeBridge(events)
     robot = _FakePiperRobot(follower_bus)
-    controller = PiperDaggerController(
+    controller = PiperInterventionController(
         robot,
-        PiperDaggerHardwareConfig(
+        PiperHardwareConfig(
             require_safe_firmware=True, feedback_timeout_s=0.25, handover_gripper_settle_s=0.0
         ),
         master_bus=master_bus,
@@ -651,7 +677,7 @@ def test_controller_mirrors_one_filtered_mit_command_and_orders_handover():
         "bridge:enable",
     ]
     assert controller.mode is PiperControlMode.CORRECTING
-    with pytest.raises(PiperDaggerHardwareError, match="computer command rejected"):
+    with pytest.raises(PiperHardwareError, match="computer command rejected"):
         controller.send_same_action(_pose(3.0))
 
     follower_bus.pose = _pose(4.0)
@@ -677,9 +703,9 @@ def test_prepare_autonomy_reasserts_master_follower_mode_and_waits_for_fresh_fee
     master_bus = _FakeBus("master", events)
     bridge = _FakeBridge(events)
     robot = _FakePiperRobot(follower_bus)
-    controller = PiperDaggerController(
+    controller = PiperInterventionController(
         robot,
-        PiperDaggerHardwareConfig(
+        PiperHardwareConfig(
             require_safe_firmware=True, feedback_timeout_s=0.25, handover_gripper_settle_s=0.0
         ),
         master_bus=master_bus,
@@ -720,9 +746,9 @@ def test_prepare_autonomy_reasserts_master_follower_mode_and_waits_for_fresh_fee
 
 def test_controller_close_returns_master_home_before_disconnect():
     events: list[str] = []
-    controller = PiperDaggerController(
+    controller = PiperInterventionController(
         _FakePiperRobot(_FakeBus("follower", events)),
-        PiperDaggerHardwareConfig(require_safe_firmware=True),
+        PiperHardwareConfig(require_safe_firmware=True),
         master_bus=_FakeBus("master", events),
         bridge=_FakeBridge(events),
     )
@@ -746,23 +772,64 @@ def test_controller_close_returns_master_home_before_disconnect():
     assert events.count("master:home_as_follower") == 1
 
 
+@pytest.mark.parametrize("master_stop_fails", [False, True])
+def test_proxy_fault_closes_bridge_and_both_arms_without_moving(master_stop_fails):
+    events = []
+    master = _FakeBus("master", events)
+    follower = _FakePiperRobot(_FakeBus("follower", events))
+    follower.cameras = {
+        "front": SimpleNamespace(is_connected=True, disconnect=lambda: events.append("camera"))
+    }
+    controller = PiperInterventionController(
+        follower, PiperHardwareConfig(), master_bus=master, bridge=_FakeBridge(events)
+    )
+    proxy = InterventionRobot(follower, controller)
+    controller.pause_computer_output()
+    controller.enter_correction()
+    events.clear()
+
+    if master_stop_fails:
+
+        def failed_stop():
+            events.append("master:stop")
+            raise OSError("master stop failed")
+
+        master.piper.electronic_emergency_stop = failed_stop
+        with pytest.raises(OSError, match="master stop failed"):
+            proxy.stop_on_fault()
+    else:
+        proxy.stop_on_fault()
+
+    proxy.stop_on_fault()
+    proxy.disconnect()
+    assert controller.mode is PiperControlMode.CLOSED
+    assert events == [
+        "bridge:close",
+        "master:stop",
+        "master:disconnect",
+        "follower:stop",
+        "follower:disconnect",
+        "camera",
+    ]
+
+
 def test_controller_close_restores_leader_mode_when_home_feedback_fails():
     events: list[str] = []
 
     class FeedbackFailingBridge(_FakeBridge):
         def wait_for_master_feedback(self, timeout_s):
             self.events.append(f"bridge:master_feedback:{timeout_s}")
-            raise PiperDaggerHardwareError("no fresh master feedback")
+            raise PiperHardwareError("no fresh master feedback")
 
-    controller = PiperDaggerController(
+    controller = PiperInterventionController(
         _FakePiperRobot(_FakeBus("follower", events)),
-        PiperDaggerHardwareConfig(require_safe_firmware=True),
+        PiperHardwareConfig(require_safe_firmware=True),
         master_bus=_FakeBus("master", events),
         bridge=FeedbackFailingBridge(events),
     )
     events.clear()
 
-    with pytest.raises(PiperDaggerHardwareError, match="no fresh master feedback"):
+    with pytest.raises(PiperHardwareError, match="no fresh master feedback"):
         controller.close()
 
     assert events == [
@@ -792,9 +859,9 @@ def test_controller_retries_transient_empty_leader_cache():
 
     follower_bus = _FakeBus("follower", events)
     master_bus = DelayedLeaderBus()
-    controller = PiperDaggerController(
+    controller = PiperInterventionController(
         _FakePiperRobot(follower_bus),
-        PiperDaggerHardwareConfig(require_safe_firmware=True, feedback_timeout_s=0.1),
+        PiperHardwareConfig(require_safe_firmware=True, feedback_timeout_s=0.1),
         master_bus=master_bus,
         bridge=_FakeBridge(events),
     )
@@ -816,9 +883,9 @@ def test_pause_aligns_master_gripper_to_actual_follower_opening_before_takeover(
     follower_pose["gripper.pos"] = 0.04
     follower_bus = _FakeBus("follower", events, pose=follower_pose)
     master_bus = TrackingMasterBus("master", events, pose=follower_pose)
-    controller = PiperDaggerController(
+    controller = PiperInterventionController(
         _FakePiperRobot(follower_bus),
-        PiperDaggerHardwareConfig(
+        PiperHardwareConfig(
             require_safe_firmware=True,
             handover_alignment_timeout_s=0.1,
             handover_gripper_tolerance=0.001,
@@ -871,9 +938,9 @@ def _make_physical_handover(*, close_on_switches=0, close_by=0.0433, fail_restor
 
     follower_bus = _FakeBus("follower", events, pose=follower_pose)
     master_bus = PhysicalMasterBus("master", events, pose=follower_pose)
-    controller = PiperDaggerController(
+    controller = PiperInterventionController(
         _FakePiperRobot(follower_bus),
-        PiperDaggerHardwareConfig(
+        PiperHardwareConfig(
             handover_alignment_timeout_s=0.03,
             handover_gripper_settle_s=0.0,
         ),
@@ -931,7 +998,7 @@ def test_persistent_physical_closure_is_not_hidden_and_master_is_restored(close_
 
 def test_failed_physical_restore_is_not_reported_as_recoverable_alignment_rejection():
     controller, master, _, events = _make_physical_handover(close_on_switches=2, fail_restore=True)
-    with pytest.raises(PiperDaggerHardwareError, match="could not restore master alignment") as caught:
+    with pytest.raises(PiperHardwareError, match="could not restore master alignment") as caught:
         controller.enter_correction()
     assert not isinstance(caught.value, PiperHandoverAlignmentError)
     assert "bridge:enable" not in events
@@ -942,10 +1009,10 @@ def test_failed_physical_restore_is_not_reported_as_recoverable_alignment_reject
 def test_controller_rejects_mismatched_master_follower_firmware():
     events: list[str] = []
     robot = _FakePiperRobot(_FakeBus("follower", events, firmware="S-V1.8-9"))
-    with pytest.raises(PiperDaggerHardwareError, match="firmware must match"):
-        PiperDaggerController(
+    with pytest.raises(PiperHardwareError, match="firmware must match"):
+        PiperInterventionController(
             robot,
-            PiperDaggerHardwareConfig(),
+            PiperHardwareConfig(),
             master_bus=_FakeBus("master", events, firmware="S-V1.9-0"),
             bridge=_FakeBridge(events),
         )
@@ -1029,8 +1096,8 @@ def test_correction_recorder_does_not_catch_up_after_stall(monkeypatch, stall):
             now += 0.2
         sleeps.append(duration)
 
-    monkeypatch.setattr(dagger_module, "time", SimpleNamespace(monotonic=lambda: now))
-    monkeypatch.setattr(dagger_module, "precise_sleep", sleep)
+    monkeypatch.setattr(recording_module, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(recording_module, "precise_sleep", sleep)
     monkeypatch.setattr(recorder, "_record_one", capture)
     recorder._active.set()
     recorder._run()
@@ -1180,7 +1247,7 @@ def test_capture_failure_is_published_before_capture_barrier_releases(save_faile
 
         def __exit__(self, error_type, error, traceback):
             inner_lock.__exit__(error_type, error, traceback)
-            if error_type is not None and threading.current_thread().name == "PiperDaggerRecorder":
+            if error_type is not None and threading.current_thread().name == "DaggerCorrectionRecorder":
                 failed.set()
                 assert continue_error.wait(3.0)
 
@@ -1309,14 +1376,14 @@ def test_proxy_reset_uses_planned_commands_on_both_arms(follower_first):
     events = []
     follower = _FakePiperRobot(_FakeBus("follower", events))
     master = _FakeBus("master", events)
-    controller = PiperDaggerController(
+    controller = PiperInterventionController(
         follower,
-        PiperDaggerHardwareConfig(follower_first=follower_first),
+        PiperHardwareConfig(follower_first=follower_first),
         master_bus=master,
         bridge=_FakeBridge(events, master_bus=master, follower_bus=follower.bus),
     )
     controller._mode = PiperControlMode.PAUSED
-    proxy = PiperDaggerRobotProxy(follower, controller)
+    proxy = InterventionRobot(follower, controller)
     events.clear()
     target = _pose(0.02)
     assert proxy.send_action_planned(target) == target

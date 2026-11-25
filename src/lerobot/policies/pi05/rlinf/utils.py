@@ -19,7 +19,7 @@ import torch.nn.functional as F  # noqa: N812
 
 # Kernels stay compiled unless a caller turns this off before the first forward.
 # Isaac Sim jobs do that: their bundled torch cannot import the venv's triton.
-_torch_compile_enabled = False
+_torch_compile_enabled = True
 
 
 def set_torch_compile(enabled: bool) -> None:

@@ -53,7 +53,7 @@ def test_piper_camera_wait_does_not_hold_motor_lock_and_snapshot_owns_image():
         name="piper_follower",
         action_features={"joint.pos": float},
         cameras={"front": Camera()},
-        bus=SimpleNamespace(read_follower=lambda: None, read_action_positions=lambda _: {"joint.pos": 0}),
+        read_joint_positions=lambda: {"joint.pos": 0},
         send_action=lambda action: action,
     )
     io = RobotIO(robot)
@@ -71,17 +71,33 @@ def test_piper_camera_wait_does_not_hold_motor_lock_and_snapshot_owns_image():
     assert not captures[0][0]["front"].flags.writeable
 
 
+def piper_for_fault_cleanup(cameras, events):
+    from lerobot.motors.piper.piper_PyAgxArm import PiperMotorsBus
+    from lerobot.robots.piper_follower import PIPERFollower
+
+    bus = PiperMotorsBus.__new__(PiperMotorsBus)
+    bus.motors = {"joint": (1, "piper")}
+    bus.piper = SimpleNamespace(
+        electronic_emergency_stop=lambda: events.append("stop"),
+        disconnect=lambda: events.append("can"),
+        reset=lambda: events.append("reset"),
+    )
+    robot = PIPERFollower.__new__(PIPERFollower)
+    robot._is_connected = True
+    robot._ema_cmd = [0.0]
+    robot.bus = bus
+    robot.cameras = cameras
+    robot.disconnect = lambda: events.append("home")
+    return robot
+
+
 def test_faulted_piper_disconnect_latches_stop_without_homing_or_reset():
     events = []
-    robot = SimpleNamespace(
-        name="piper_follower",
-        action_features={"joint.pos": float},
-        cameras={"front": SimpleNamespace(is_connected=True, disconnect=lambda: events.append("camera"))},
-        bus=SimpleNamespace(piper=SimpleNamespace(electronic_emergency_stop=lambda: events.append("stop"))),
-        disconnect=lambda: events.append("home"),
+    robot = piper_for_fault_cleanup(
+        {"front": SimpleNamespace(is_connected=True, disconnect=lambda: events.append("camera"))}, events
     )
     RobotIO(robot).disconnect(faulted=True)
-    assert events == ["stop", "camera"]
+    assert events == ["stop", "can", "camera"]
 
 
 def piper(cameras, read=None):
@@ -89,10 +105,7 @@ def piper(cameras, read=None):
         name="piper_follower",
         action_features={"joint.pos": float},
         cameras=cameras,
-        bus=SimpleNamespace(
-            read_follower=lambda: None,
-            read_action_positions=read or (lambda _: {"joint.pos": 0}),
-        ),
+        read_joint_positions=read or (lambda: {"joint.pos": 0}),
         send_action=lambda action: action,
     )
 
@@ -127,7 +140,7 @@ def test_camera_frame_is_owned_before_waiting_for_next_hardware_read():
     pixels = np.zeros((4, 4, 3), dtype=np.uint8)
     camera = SimpleNamespace(read_latest_with_timestamp=lambda **kwargs: (pixels, time.perf_counter()))
 
-    def read_pose(_):
+    def read_pose():
         pixels[:] = 99  # Simulate an SDK buffer recycled during a subsequent I/O call.
         return {"joint.pos": 0}
 
@@ -208,17 +221,15 @@ def test_fault_cleanup_attempts_all_cameras_even_if_one_fails():
         events.append("failed camera")
         raise OSError("camera cleanup failed")
 
-    robot = piper(
+    robot = piper_for_fault_cleanup(
         {
             "first": SimpleNamespace(is_connected=True, disconnect=fail_close),
             "second": SimpleNamespace(is_connected=True, disconnect=lambda: events.append("second camera")),
-        }
+        },
+        events,
     )
-    robot.bus.piper = SimpleNamespace(electronic_emergency_stop=lambda: events.append("stop"))
-    robot._is_connected = True
-    robot._ema_cmd = {"joint.pos": 2}
     with pytest.raises(ExceptionGroup, match="Piper"):
         RobotIO(robot).disconnect(faulted=True)
-    assert events == ["stop", "failed camera", "second camera"]
+    assert events == ["stop", "can", "failed camera", "second camera"]
     assert not robot._is_connected
     assert robot._ema_cmd is None

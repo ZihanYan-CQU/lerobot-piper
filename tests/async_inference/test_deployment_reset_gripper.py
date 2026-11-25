@@ -4,15 +4,18 @@
 
 from functools import partial
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
-import lerobot.async_inference.client.robot_client_deployment as deployment
+import lerobot.async_inference.client.runtime.deployment as deployment
 from lerobot.robots.piper_follower import PIPERFollower, PIPERFollowerConfig
+from lerobot.robots.utils import read_measured_action_pose
 from tests.mocks.mock_robot import MockRobotConfig
 
 
 class _GraspingRobot:
+    gripper_action_keys = ("gripper.pos",)
     action_features = {**{f"joint_{i}.pos": float for i in range(1, 7)}, "gripper.pos": float}
     observation_features = action_features
 
@@ -64,6 +67,8 @@ def make_reset_client(tmp_path, monkeypatch):
             if piper
             else MockRobotConfig(calibration_dir=tmp_path)
         )
+        if piper:
+            kwargs.setdefault("reset_gripper_open_position", 0.07)
         client = deployment.RobotClientDeployment(
             deployment.RobotClientDeploymentConfig(
                 policy_type="smolvla",
@@ -85,6 +90,51 @@ def make_reset_client(tmp_path, monkeypatch):
     yield make
     for client in clients:
         client.stop()
+
+
+def test_startup_and_reset_use_joint_feedback_even_when_camera_is_offline(make_reset_client, monkeypatch):
+    def camera_timeout(robot):
+        raise TimeoutError("camera has no frame")
+
+    monkeypatch.setattr(_GraspingRobot, "read_joint_positions", _GraspingRobot.get_observation, raising=False)
+    monkeypatch.setattr(_GraspingRobot, "get_observation", camera_timeout)
+    client, robot = make_reset_client()
+
+    assert client._initial_pose == dict.fromkeys(robot.action_features, 0.0)
+    assert client.reset_rollout()
+    assert client.rollout_state is deployment.RolloutState.READY
+    assert robot.pose == {**client._initial_pose, "gripper.pos": pytest.approx(0.07)}
+
+
+def test_piper_uses_the_same_can_sample_as_the_recorded_observation(monkeypatch):
+    robot = PIPERFollower.__new__(PIPERFollower)
+    robot._is_connected = False
+    robot.bus = SimpleNamespace(motors={"joint_1": 1, "gripper": 7})
+    robot.cameras = {"camera": SimpleNamespace(async_read=object)}
+    measured = {"gripper.pos": 0.025, "joint_1.pos": 0.1}
+    reader = Mock(side_effect=[dict(measured)])
+    monkeypatch.setattr(robot, "read_joint_positions", reader)
+    observation = robot.get_observation()
+
+    assert read_measured_action_pose(robot, observation) == measured
+    reader.assert_called_once_with()
+
+
+@pytest.mark.parametrize("bad_value", [None, float("nan")])
+def test_unusable_joint_feedback_blocks_reset_before_motion(make_reset_client, monkeypatch, bad_value):
+    client, robot = make_reset_client()
+    positions = robot.pose.copy()
+    if bad_value is None:
+        del positions["gripper.pos"]
+    else:
+        positions["gripper.pos"] = bad_value
+    monkeypatch.setattr(robot, "read_joint_positions", lambda: positions, raising=False)
+
+    assert not client.reset_rollout()
+    assert client.rollout_state is deployment.RolloutState.RESET_FAILED
+    assert not robot.commands
+    monkeypatch.setattr(robot, "read_joint_positions", lambda: robot.pose.copy())
+    assert client.reset_rollout()
 
 
 @pytest.mark.parametrize("pose_source", ["startup", "explicit", "hold"])
@@ -328,20 +378,52 @@ def test_custom_opening_is_applied_after_arm_return(make_reset_client, piper):
     assert client.config.to_dict()["reset_gripper_open_position"] == 0.08
 
 
+def test_reset_releases_only_declared_grippers_after_arm_arrival(make_reset_client, monkeypatch):
+    target = {"wrist_gripper.pos": 0.18, "left_width": 0.02, "right_width": 0.03}
+    features = dict.fromkeys(target, float)
+    monkeypatch.setattr(_GraspingRobot, "action_features", features)
+    monkeypatch.setattr(_GraspingRobot, "observation_features", features)
+    monkeypatch.setattr(_GraspingRobot, "gripper_action_keys", ("left_width", "right_width"))
+    client, robot = make_reset_client(piper=False, reset_pose=target, reset_gripper_open_position=0.07)
+    robot.pose = {"wrist_gripper.pos": 0.45, "left_width": 0.035, "right_width": 0.055}
+
+    assert client.reset_rollout()
+    hold = {"wrist_gripper.pos": 0.18, "left_width": 0.035, "right_width": 0.055}
+    opened = {"wrist_gripper.pos": 0.18, "left_width": 0.07, "right_width": 0.07}
+    assert robot.commands[0][1] == hold
+    for before, command, _ in robot.commands:
+        if command != hold:
+            assert before["wrist_gripper.pos"] == target["wrist_gripper.pos"]
+            assert command == opened
+    assert robot.pose == opened
+
+
+@pytest.mark.parametrize("grippers", [(), ("missing_axis",)])
+def test_opening_requires_declared_action_keys_before_connect(make_reset_client, monkeypatch, grippers):
+    monkeypatch.setattr(_GraspingRobot, "gripper_action_keys", grippers)
+    monkeypatch.setattr(_GraspingRobot, "connect", lambda self: pytest.fail("Unexpected connection"))
+    with pytest.raises(ValueError, match="gripper_action_keys"):
+        make_reset_client(piper=False, reset_gripper_open_position=0.07)
+
+
 @pytest.mark.parametrize("piper", [True, False])
-def test_reset_pose_gripper_is_used_when_release_is_disabled_or_not_configured(make_reset_client, piper):
+@pytest.mark.parametrize("opening", [None, 0.07])
+def test_reset_pose_gripper_is_used_when_release_is_disabled_or_not_configured(
+    make_reset_client, piper, opening
+):
     target = dict.fromkeys(_GraspingRobot.action_features, 0.0)
     target["gripper.pos"] = 0.08
-    options = {"reset_open_gripper": False} if piper else {}
-    client, robot = make_reset_client(piper=piper, reset_pose=target, **options)
+    client, robot = make_reset_client(
+        piper=piper,
+        reset_pose=target,
+        reset_open_gripper=opening is None,
+        reset_gripper_open_position=opening,
+    )
 
     assert client.reset_rollout()
     assert robot.commands[0][1]["gripper.pos"] == 0.08
     assert robot.pose["gripper.pos"] == pytest.approx(0.08)
-    if piper:
-        assert client.config.to_dict()["reset_open_gripper"] is False
-    else:
-        assert client.config.reset_gripper_open_position is None
+    assert client.config.reset_gripper_open_position == opening
 
 
 @pytest.mark.parametrize("opening", [float("nan"), float("inf"), -0.01, 0.0, 1.0])

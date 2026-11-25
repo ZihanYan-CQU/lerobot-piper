@@ -72,12 +72,14 @@ lerobot-teleoperate \
 import logging
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from pprint import pformat
 
 from lerobot.cameras.opencv import OpenCVCameraConfig  # noqa: F401
 from lerobot.cameras.realsense import RealSenseCameraConfig  # noqa: F401
 from lerobot.cameras.zmq import ZMQCameraConfig  # noqa: F401
+from lerobot.common.temperature_monitor import monitor_temperatures
 from lerobot.configs import parser
 from lerobot.light import (
     StatusCue,
@@ -233,6 +235,8 @@ def teleop_loop(
                 # Process action for robot through pipeline
                 robot_action_to_send = robot_action_processor((teleop_action, obs))
 
+            if events is not None and events.get("stop_recording", False):
+                break
             with timer.section("send"):
                 # Send processed action to robot (robot_action_processor.to_output should return RobotAction)
                 _ = robot.send_action(robot_action_to_send)
@@ -288,8 +292,7 @@ def teleoperate(cfg: TeleoperateConfig, status_indicator: StatusIndicator | None
 
     # 创建模拟 events 字典（代替键盘监听器）
     events = {"stop_recording": False}
-    temp_monitor_thread = None
-    temp_monitor_stop_event = threading.Event()
+    overheated = threading.Event()
     indicator = (
         status_indicator
         if status_indicator is not None
@@ -304,57 +307,45 @@ def teleoperate(cfg: TeleoperateConfig, status_indicator: StatusIndicator | None
         robot.connect()
         indicator.show(StatusCue.TELEOPERATING)
 
-        # 启动温度监测线程
-        temperature_monitor_loop = getattr(robot, "temperature_monitor_loop", None)
-        if cfg.temperature_monitor and callable(temperature_monitor_loop):
-            temp_monitor_thread = threading.Thread(
-                target=temperature_monitor_loop,
-                args=(
-                    events,
-                    cfg.temperature_limit,
-                    cfg.temperature_check_interval,
-                    temp_monitor_stop_event,
-                ),
-                kwargs={
-                    "on_overheat": lambda _temperature, _limit: indicator.show(StatusCue.WARNING),
-                    "display_temperature": cfg.display_temperature,
-                },
-                daemon=True,
+        temperature_monitor = nullcontext()
+        if cfg.temperature_monitor:
+            temperature_monitor = monitor_temperatures(
+                robot,
+                teleop,
+                events,
+                overheated,
+                limit=cfg.temperature_limit,
+                check_interval=cfg.temperature_check_interval,
+                display_temperature=cfg.display_temperature,
+                on_overheat=lambda: indicator.show(StatusCue.WARNING),
             )
-            temp_monitor_thread.start()
-        elif cfg.temperature_monitor:
-            logging.warning("Robot %s does not support temperature monitoring", robot.name)
 
-        teleop_loop(
-            teleop=teleop,
-            robot=robot,
-            fps=cfg.fps,
-            display_data=cfg.display_data,
-            display_mode=cfg.display_mode,
-            duration=cfg.teleop_time_s,
-            teleop_action_processor=teleop_action_processor,
-            robot_action_processor=robot_action_processor,
-            robot_observation_processor=robot_observation_processor,
-            display_compressed_images=display_compressed_images,
-            events=events,
-        )
+        with temperature_monitor:
+            teleop_loop(
+                teleop=teleop,
+                robot=robot,
+                fps=cfg.fps,
+                display_data=cfg.display_data,
+                display_mode=cfg.display_mode,
+                duration=cfg.teleop_time_s,
+                teleop_action_processor=teleop_action_processor,
+                robot_action_processor=robot_action_processor,
+                robot_observation_processor=robot_observation_processor,
+                display_compressed_images=display_compressed_images,
+                events=events,
+            )
     except KeyboardInterrupt:
         pass
     finally:
         if cfg.display_data:
             shutdown_visualization(cfg.display_mode)
-        indicator.show(StatusCue.RESET_REQUIRED)
-
-        # 停止温度监测线程
-        if temp_monitor_thread is not None:
-            temp_monitor_stop_event.set()
-            temp_monitor_thread.join(timeout=2.0)
-
         try:
-            if robot.is_connected:
-                robot.disconnect()
-            if teleop and teleop.is_connected:
-                teleop.disconnect()
+            if not overheated.is_set():
+                indicator.show(StatusCue.RESET_REQUIRED)
+                if robot.is_connected:
+                    robot.disconnect()
+                if teleop and teleop.is_connected:
+                    teleop.disconnect()
         finally:
             indicator.close()
 

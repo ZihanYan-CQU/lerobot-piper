@@ -33,6 +33,7 @@ from .config_lekiwi import LeKiwiClientConfig
 class LeKiwiClient(Robot):
     config_class = LeKiwiClientConfig
     name = "lekiwi_client"
+    gripper_action_keys = ("arm_gripper.pos",)
 
     def __init__(self, config: LeKiwiClientConfig):
         import zmq

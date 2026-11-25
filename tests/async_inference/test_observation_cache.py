@@ -14,9 +14,9 @@ import numpy as np
 import pytest
 import torch
 
-from lerobot.async_inference.client.robot_client_deployment import (
+from lerobot.async_inference.client.configs.deployment import RobotClientDeploymentConfig
+from lerobot.async_inference.client.runtime.deployment import (
     RobotClientDeployment,
-    RobotClientDeploymentConfig,
     _CapturedObservation,
     _InterpolatedClient,
 )

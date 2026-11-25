@@ -39,12 +39,10 @@ class RobotIO:
         return result
 
     def read_pose(self) -> dict[str, float]:
-        """Read finite joint positions, without waiting for Piper cameras."""
+        """Read finite joint positions using the driver's position interface when available."""
         with self._motor_lock:
-            if self._piper:
-                values = self.robot.bus.read_action_positions(self.robot.bus.read_follower())
-            else:
-                values = self.robot.get_observation()
+            read_positions = getattr(self.robot, "read_joint_positions", None)
+            values = read_positions() if callable(read_positions) else self.robot.get_observation()
             return self._validate_pose(values)
 
     def read_reset_poses(self, timeout_s: float) -> dict[str, dict[str, float]]:
@@ -143,26 +141,9 @@ class RobotIO:
         return np.asarray([applied[key] for key in self.action_keys], dtype=np.float32)
 
     def disconnect(self, *, faulted: bool) -> None:
-        """Release hardware, avoiding a Piper homing trajectory after faults."""
-        if self._piper and faulted:
-            # Piper.disconnect() moves home. Never start a new trajectory on a fault.
-            errors = []
-            try:
-                # The existing bus convenience method also resets the stop after
-                # sleeping. Keep the stop latched until the operator handles it.
-                self.robot.bus.piper.electronic_emergency_stop()
-            except Exception as exc:
-                errors.append(exc)
-            for camera in self.robot.cameras.values():
-                try:
-                    if camera.is_connected:
-                        camera.disconnect()
-                except Exception as exc:
-                    errors.append(exc)
-            # Match the driver's bookkeeping without its homing/reset trajectory.
-            self.robot._is_connected = False
-            self.robot._ema_cmd = None
-            if errors:
-                raise ExceptionGroup("Piper fault cleanup failed", errors)
-            return
-        self.robot.disconnect()
+        """Release hardware through the driver's normal or fault shutdown path."""
+        stop_on_fault = getattr(self.robot, "stop_on_fault", None) if faulted else None
+        if callable(stop_on_fault):
+            stop_on_fault()
+        else:
+            self.robot.disconnect()

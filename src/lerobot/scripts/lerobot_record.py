@@ -93,6 +93,8 @@ import logging
 import threading
 import time
 import unicodedata
+from collections.abc import Callable
+from contextlib import ExitStack, nullcontext
 from dataclasses import asdict, dataclass, field
 from pprint import pformat
 
@@ -102,6 +104,7 @@ from lerobot.cameras.reachy2_camera import Reachy2CameraConfig  # noqa: F401
 from lerobot.cameras.realsense import RealSenseCameraConfig  # noqa: F401
 from lerobot.cameras.zmq import ZMQCameraConfig  # noqa: F401
 from lerobot.common.control_utils import sanity_check_dataset_robot_compatibility
+from lerobot.common.temperature_monitor import monitor_temperatures
 from lerobot.configs import parser
 from lerobot.configs.dataset import DatasetRecordConfig
 from lerobot.datasets import (
@@ -235,7 +238,7 @@ def countdown_log(content, duration, color="white"):
 
     return stop_event
 
-def wait_countdown_log(content,duration,color="white",):
+def wait_countdown_log(content, duration, color="white", *, stop_event: threading.Event | None = None):
     """
     阻塞式倒计时日志。
     倒计时结束后函数返回，不负责打印任务完成信息。
@@ -243,13 +246,18 @@ def wait_countdown_log(content,duration,color="white",):
     duration = int(duration)
 
     for remaining in range(duration, 0, -1):
+        if stop_event is not None and stop_event.is_set():
+            break
         log_say(
             f"**********{visual_pad(content.format(remaining))}**********",
             play_sounds=False,
             color=color,
             end="\r",
         )
-        time.sleep(1)
+        if stop_event is None:
+            time.sleep(1)
+        elif stop_event.wait(1):
+            break
 
     # 清除当前倒计时行
     print("\r\033[2K\r", end="", flush=True)
@@ -385,9 +393,9 @@ def record_loop(
     while timestamp < control_time_s:
         # Checked before `tick()`: this iteration is not a control tick, so it should not
         # be timed as one.
-        if events["exit_early"]:
+        if events["exit_early"] or events["stop_recording"]:
             if events["stop_recording"]:
-                log_say(f"**********{visual_pad('检测到按下 Esc 键 -> 停止数据录制...')}**********",color="bright_red")
+                log_say(f"**********{visual_pad('收到停止请求 -> 停止数据录制...')}**********", color="bright_red")
             elif events["rerecord_episode"]:
                 log_say(f"**********{visual_pad('检测到按下左方向键 -> 退出循环并重新录制episode...')}**********",color="bright_blue")
             else:
@@ -448,171 +456,14 @@ def record_loop(
             timestamp = time.perf_counter() - start_episode_t
             continue
 
+        if events["stop_recording"]:
+            break
         with timer.section("send"):
             # Send action to robot
             # Action can eventually be clipped using `max_relative_target`,
             # so action actually sent is saved in the dataset. action = postprocessor.process(action)
             # TODO(steven, pepijn, adil): we should use a pipeline step to clip the action, so the sent action is the action that we input to the robot.
             _sent_action = robot.send_action(robot_action_to_send)
-
-        # Write to dataset
-        if dataset is not None:
-            with timer.section("record"):
-                action_frame = build_dataset_frame(dataset.features, action_values, prefix=ACTION)
-                frame = {**observation_frame, **action_frame, "task": single_task}
-                dataset.add_frame(frame)
-
-        if display_data:
-            with timer.section("telemetry"):
-                log_visualization_data(
-                    display_mode,
-                    observation=obs_processed,
-                    action=None,
-                    compress_images=display_compressed_images,
-                )
-
-        timer.wait()
-
-        timestamp = time.perf_counter() - start_episode_t
-
-@safe_stop_image_writer
-def record_loop_js(
-    robot: Robot,
-    events: dict,
-    fps: int,
-    teleop_action_processor: RobotProcessorPipeline[
-        tuple[RobotAction, RobotObservation], RobotAction
-    ],  # runs after teleop
-    robot_action_processor: RobotProcessorPipeline[
-        tuple[RobotAction, RobotObservation], RobotAction
-    ],  # runs before robot
-    robot_observation_processor: RobotProcessorPipeline[
-        RobotObservation, RobotObservation
-    ],  # runs after robot
-    dataset: LeRobotDataset | None = None,
-    teleop: Teleoperator | list[Teleoperator] | None = None,
-    control_time_s: int | None = None,
-    single_task: str | None = None,
-    display_data: bool = False,
-    display_mode: str = "rerun",
-    display_compressed_images: bool = False,
-    timer: CycleTimer | None = None,
-):
-    """Drive the robot from the teleoperator at *fps*, optionally recording each frame.
-
-    *timer* lets a caller that runs several phases — :func:`record` records one episode
-    per call, with an unrecorded reset phase in between — keep one
-    :class:`~lerobot.utils.cycle_timer.CycleTimer` across all of them, so the cadence
-    statistics span the whole session and are reported per episode.  Without it each
-    call gets a private timer: identical pacing and identical slow-loop warnings, just
-    no end-of-run summary, since a single phase has no run to summarise.
-    """
-    if dataset is not None and dataset.fps != fps:
-        raise ValueError(f"The dataset fps should be equal to requested fps ({dataset.fps} != {fps}).")
-
-    teleop_arm = teleop_keyboard = None
-    if isinstance(teleop, list):
-        teleop_keyboard = next((t for t in teleop if isinstance(t, KeyboardTeleop)), None)
-        teleop_arm = next(
-            (
-                t
-                for t in teleop
-                if isinstance(
-                    t,
-                    (
-                        so_leader.SO100Leader
-                        | so_leader.SO101Leader
-                        | koch_leader.KochLeader
-                        | omx_leader.OmxLeader
-                    ),
-                )
-            ),
-            None,
-        )
-
-        if not (teleop_arm and teleop_keyboard and len(teleop) == 2 and robot.name == "lekiwi_client"):
-            raise ValueError(
-                "For multi-teleop, the list must contain exactly one KeyboardTeleop and one arm teleoperator. Currently only supported for LeKiwi robot."
-            )
-
-    if timer is None:
-        timer = CycleTimer(fps, records_data=dataset is not None)
-
-    no_action_count = 0
-    timestamp = 0
-    start_episode_t = time.perf_counter()
-    while timestamp < control_time_s:
-        # Checked before `tick()`: this iteration is not a control tick, so it should not
-        # be timed as one.
-        if events["exit_early"]:
-            if events["stop_recording"]:
-                log_say(f"**********{visual_pad('检测到按下 Esc 键 -> 停止数据录制...')}**********",color="bright_red")
-            elif events["rerecord_episode"]:
-                log_say(f"**********{visual_pad('检测到按下左方向键 -> 退出循环并重新录制episode...')}**********",color="bright_blue")
-            else:
-                pass
-                #log_say(f"**********{visual_pad('检测到按下右方向键 -> 提前进入下一阶段...')}**********",color="bright_blue")
-            events["exit_early"] = False
-            break
-
-        timer.tick()
-
-        with timer.section("observe"):
-            # Get robot observation
-            obs = robot.get_observation()
-
-        with timer.section("process_obs"):
-            # Applies a pipeline to the raw robot observation, default is IdentityProcessor
-            obs_processed = robot_observation_processor(obs)
-
-            if dataset is not None:
-                observation_frame = build_dataset_frame(dataset.features, obs_processed, prefix=OBS_STR)
-
-        with timer.section("teleop"):
-            # Get action from teleop
-            if isinstance(teleop, Teleoperator):
-                act = teleop.get_action()
-                if robot.name == "unitree_g1":
-                    teleop.send_feedback(obs)
-
-                # Applies a pipeline to the raw teleop action, default is IdentityProcessor
-                act_processed_teleop = teleop_action_processor((act, obs))
-                action_values = act_processed_teleop
-                robot_action_to_send = robot_action_processor((act_processed_teleop, obs))
-
-            elif isinstance(teleop, list):
-                arm_action = teleop_arm.get_action()
-                arm_action = {f"arm_{k}": v for k, v in arm_action.items()}
-                keyboard_action = teleop_keyboard.get_action()
-                base_action = robot._from_keyboard_to_base_action(keyboard_action)
-                act = {**arm_action, **base_action} if len(base_action) > 0 else arm_action
-                act_processed_teleop = teleop_action_processor((act, obs))
-                action_values = act_processed_teleop
-                robot_action_to_send = robot_action_processor((act_processed_teleop, obs))
-            else:
-                robot_action_to_send = None
-                no_action_count += 1
-                if no_action_count == 1 or no_action_count % 10 == 0:
-                    logging.warning(
-                        "No teleoperator provided, skipping action generation. "
-                        "This is likely to happen when resetting the environment without a teleop device. "
-                        "The robot won't be at its rest position at the start of the next episode."
-                    )
-
-        # Nothing to send and nothing to record, but the phase still has to be paced and
-        # still has to end: `continue`ing straight past the tail of the loop body used to
-        # spin at full CPU speed on a `control_time_s` that never advanced.
-        if robot_action_to_send is None:
-            timer.wait()
-            timestamp = time.perf_counter() - start_episode_t
-            continue
-
-        with timer.section("send"):
-            # Send action to robot
-            # Action can eventually be clipped using `max_relative_target`,
-            # so action actually sent is saved in the dataset. action = postprocessor.process(action)
-            # TODO(steven, pepijn, adil): we should use a pipeline step to clip the action, so the sent action is the action that we input to the robot.
-            _sent_action = robot.send_action_js(robot_action_to_send)
 
         # Write to dataset
         if dataset is not None:
@@ -642,7 +493,10 @@ def record(
     robot_action_processor: RobotProcessorPipeline | None = None,
     robot_observation_processor: RobotProcessorPipeline | None = None,
     status_indicator: StatusIndicator | None = None,
+    *,
+    episode_reset: Callable[[], None] | None = None,
 ) -> LeRobotDataset:
+    """Record demonstrations with an optional override for the device pair's episode reset."""
     init_logging()
     logging.info(pformat(asdict(cfg)))
     if cfg.display_data:
@@ -657,6 +511,8 @@ def record(
 
     robot = make_robot_from_config(cfg.robot)
     teleop = make_teleoperator_from_config(cfg.teleop) if cfg.teleop is not None else None
+    if episode_reset is None:
+        episode_reset = robot.get_episode_reset(teleop)
 
     # Fall back to identity pipelines when the caller doesn't supply processors.
     if (
@@ -692,8 +548,7 @@ def record(
     # every number that answers "did I record at `fps`?".
     timer = CycleTimer(cfg.dataset.fps)
 
-    temp_monitor_thread = None
-    temp_monitor_stop_event = threading.Event()
+    overheated = threading.Event()
 
     #日志倒计时线程
     episode_countdown = None
@@ -706,8 +561,10 @@ def record(
 
     try:
         indicator.start()
+        num_cameras = len(getattr(robot, "cameras", {}))
+        image_writer_processes = cfg.dataset.num_image_writer_processes if num_cameras else 0
+        image_writer_threads = cfg.dataset.num_image_writer_threads_per_camera * num_cameras
         if cfg.resume:
-            num_cameras = len(robot.cameras) if hasattr(robot, "cameras") else 0
             dataset = LeRobotDataset.resume(
                 cfg.dataset.repo_id,
                 root=cfg.dataset.root,
@@ -717,10 +574,8 @@ def record(
                 encoder_threads=cfg.dataset.encoder_threads,
                 streaming_encoding=cfg.dataset.streaming_encoding,
                 encoder_queue_maxsize=cfg.dataset.encoder_queue_maxsize,
-                image_writer_processes=cfg.dataset.num_image_writer_processes if num_cameras > 0 else 0,
-                image_writer_threads=cfg.dataset.num_image_writer_threads_per_camera * num_cameras
-                if num_cameras > 0
-                else 0,
+                image_writer_processes=image_writer_processes,
+                image_writer_threads=image_writer_threads,
             )
             sanity_check_dataset_robot_compatibility(dataset, robot, cfg.dataset.fps, dataset_features)
         else:
@@ -739,8 +594,8 @@ def record(
                 robot_type=robot.name,
                 features=dataset_features,
                 use_videos=cfg.dataset.video,
-                image_writer_processes=cfg.dataset.num_image_writer_processes,
-                image_writer_threads=cfg.dataset.num_image_writer_threads_per_camera * len(robot.cameras),
+                image_writer_processes=image_writer_processes,
+                image_writer_threads=image_writer_threads,
                 batch_encoding_size=cfg.dataset.video_encoding_batch_size,
                 rgb_encoder=cfg.dataset.rgb_encoder,
                 depth_encoder=cfg.dataset.depth_encoder,
@@ -757,42 +612,45 @@ def record(
 
         listener, events = init_keyboard_listener()
 
-        # 启动温度监测线程
-        temperature_monitor_loop = getattr(robot, "temperature_monitor_loop", None)
-        if cfg.temperature_monitor and callable(temperature_monitor_loop):
-            temp_monitor_thread = threading.Thread(
-                target=temperature_monitor_loop,
-                args=(
-                    events,
-                    cfg.temperature_limit,
-                    cfg.temperature_check_interval,
-                    temp_monitor_stop_event,
-                ),
-                kwargs={
-                    "on_overheat": lambda _temperature, _limit: indicator.show(StatusCue.WARNING),
-                    "display_temperature": cfg.display_temperature,
-                },
-                daemon=True,
+        temperature_monitor = nullcontext()
+        if cfg.temperature_monitor:
+            temperature_monitor = monitor_temperatures(
+                robot,
+                teleop,
+                events,
+                overheated,
+                limit=cfg.temperature_limit,
+                check_interval=cfg.temperature_check_interval,
+                display_temperature=cfg.display_temperature,
+                on_overheat=lambda: indicator.show(StatusCue.WARNING),
             )
-            temp_monitor_thread.start()
-        elif cfg.temperature_monitor:
-            logging.warning("Robot %s does not support temperature monitoring", robot.name)
 
         if not cfg.dataset.streaming_encoding:
             logging.info(
                 "Streaming encoding is disabled. If you have capable hardware, consider enabling it for way faster episode saving. --dataset.streaming_encoding=true --dataset.encoder_threads=2 # --dataset.rgb_encoder.vcodec=auto. More info in the documentation: https://huggingface.co/docs/lerobot/streaming_video_encoding"
             )
 
-        with VideoEncodingManager(dataset):
+        def discard_overheated_episode() -> None:
+            if overheated.is_set():
+                dataset.clear_episode_buffer()
+
+        with VideoEncodingManager(dataset), ExitStack() as cleanup:
+            # Stop the devices before discarding buffered frames and finalizing video.
+            cleanup.callback(discard_overheated_episode)
+            cleanup.enter_context(temperature_monitor)
             recorded_episodes = 0
             while recorded_episodes < cfg.dataset.num_episodes and not events["stop_recording"]:
                 episode_index = dataset.num_episodes
                 indicator.show(StatusCue.RECORDING_PENDING)
-                wait_countdown_log(f"{{}}s 后开始采集 episode {episode_index}",3,color="white")
+                wait_countdown_log(
+                    f"{{}}s 后开始采集 episode {episode_index}", 3, color="white", stop_event=overheated
+                )
+                if overheated.is_set() or events["stop_recording"]:
+                    break
 
                 episode_countdown = countdown_log(f"正在记录 episode {episode_index}；剩余时间：{{}}s",cfg.dataset.episode_time_s,color="green")
                 indicator.show(StatusCue.RECORDING)
-                record_loop_js(
+                record_loop(
                     robot=robot,
                     events=events,
                     fps=cfg.dataset.fps,
@@ -809,16 +667,19 @@ def record(
                     timer=timer,
                 )
                 episode_countdown.set()
+                if overheated.is_set():
+                    break
 
                 # Execute a few seconds without recording to give time to manually reset the environment
                 # Skip reset for the last episode to be recorded
                 if not events["stop_recording"] and (
                     (recorded_episodes < cfg.dataset.num_episodes - 1) or events["rerecord_episode"]
                 ):
-                    indicator.show(StatusCue.RESETTING)
-                    wait_countdown_log("主从臂将 {}s 后回零",3,color="white")
-                    teleop.calibrate(log=False)
-                    #log_say(f"**********{visual_pad('主从臂已回零')}**********",play_sounds=False,color="white")
+                    if episode_reset is not None:
+                        indicator.show(StatusCue.RESETTING)
+                        wait_countdown_log("设备将在 {}s 后执行轮间复位", 3, color="white", stop_event=overheated)
+                        if not overheated.is_set() and not events["stop_recording"]:
+                            episode_reset()
 
                     reset_countdown = countdown_log("请在 {}s 内恢复实验环境",cfg.dataset.reset_time_s)
                     indicator.show(StatusCue.RESET_REQUIRED)
@@ -845,6 +706,8 @@ def record(
                     if is_rerecord_reset:
                         events["rerecord_episode"] = True
 
+                if overheated.is_set():
+                    break
                 if events["rerecord_episode"]:
                     #wait_countdown_log(f"{{}}s 后开始重新采集 episode {episode_index}",3,color="white")
                     #log_say(f"**********Re-record episode {episode_index}**********", cfg.play_sounds,color="bright_blue")
@@ -865,7 +728,8 @@ def record(
                 # exempts that first tick, whose cameras have been idle for seconds.
                 timer.log_episode_summary(f"episode {episode_index}")
                 timer.restart()
-            indicator.show(StatusCue.COMPLETE)
+            if not overheated.is_set():
+                indicator.show(StatusCue.COMPLETE)
     finally:
         # First, and in `finally`: ^C is how most recording sessions end, and the summary
         # is most useful before the video encoding and the hub upload scroll it away.
@@ -880,19 +744,14 @@ def record(
         if reset_countdown is not None:
             reset_countdown.set()
 
-        # 停止温度监测线程
-        if temp_monitor_thread is not None:
-            temp_monitor_stop_event.set()
-            temp_monitor_thread.join(timeout=2.0)
-            log_say(f"**********{visual_pad('温度监控终止')}**********", cfg.play_sounds, blocking=True,color="red")
-
-        if dataset:
+        if dataset is not None:
             dataset.finalize()
         indicator.show(StatusCue.DISCONNECTING)
-        if robot.is_connected:
-            robot.disconnect()
-        if teleop and teleop.is_connected:
-            teleop.disconnect()
+        if not overheated.is_set():
+            if robot.is_connected:
+                robot.disconnect()
+            if teleop and teleop.is_connected:
+                teleop.disconnect()
 
         if listener is not None:
             listener.stop()

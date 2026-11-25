@@ -12,11 +12,11 @@ import pytest
 import torch
 
 import lerobot.async_inference.server.rlt_runtime as runtime_module
-from lerobot.async_inference.client.rlt_runtime import RemoteRLTClient, load_reward_provider
 from lerobot.async_inference.client.robot_client_deployment import (
     RobotClientDeployment,
     RobotClientDeploymentConfig,
 )
+from lerobot.async_inference.client.runtime.rlt import RemoteRLTClient, load_reward_provider
 from lerobot.async_inference.server.policy_server_deployment import (
     PolicyServerDeployment,
     PolicyServerDeploymentConfig,
@@ -25,6 +25,7 @@ from lerobot.async_inference.shared.helpers import RemotePolicyConfig
 from lerobot.async_inference.shared.rlt_config import RLTClientConfig, RLTServerConfig
 from lerobot.async_inference.shared.rlt_remote import RLTFailure, RLTPlan, RLTRequest, RLTSetup
 from lerobot.configs import FeatureType, PolicyFeature
+from lerobot.rl.rlt.online import RLTOnlineConfig
 from lerobot.rl.rlt.replay import FixedWindowReplayBuffer
 from lerobot.transport import services_pb2, services_pb2_grpc
 from lerobot.transport.utils import send_bytes_in_chunks
@@ -48,7 +49,7 @@ class Context:
         self.metadata = metadata
 
 
-def server_runtime(tmp_path, monkeypatch):
+def server_runtime(tmp_path, monkeypatch, *, online=None):
     source = SimpleNamespace(
         type="pi05",
         backend="rlinf",
@@ -68,7 +69,13 @@ def server_runtime(tmp_path, monkeypatch):
         ),
     )
     monkeypatch.setattr(runtime_module, "prepare_remote_observation", lambda raw, *args: raw)
-    cfg = PolicyServerDeploymentConfig(rlt=RLTServerConfig(enabled=True, replay_dir=str(tmp_path)))
+    cfg = PolicyServerDeploymentConfig(
+        rlt=RLTServerConfig(
+            enabled=True,
+            replay_dir=str(tmp_path),
+            online=online or RLTOnlineConfig(),
+        )
+    )
     server = PolicyServerDeployment(cfg)
     context = Context()
     server.Ready(services_pb2.Empty(), context)
@@ -82,6 +89,104 @@ def exchange(server, context, request):
     payload = pickle.dumps(request)
     server.SendObservations(send_bytes_in_chunks(payload, services_pb2.Observation, silent=True), context)
     return pickle.loads(server.GetActions(services_pb2.Empty(), context).data)
+
+
+def test_online_server_syncs_while_idle_and_preserves_in_flight_actions(tmp_path, monkeypatch):
+    online = RLTOnlineConfig(
+        enabled=True, batch_size=2, max_cycles=2, checkpoint_dir=str(tmp_path / "learner")
+    )
+    server, context = server_runtime(tmp_path / "replay", monkeypatch, online=online)
+    runtime = server._rlt_runtime
+    learner = runtime.learner
+    second_cycle, release = threading.Event(), threading.Event()
+    original = learner.algorithm.update
+
+    def update(*args, **kwargs):
+        if learner.algorithm.optimization_step == 8:
+            second_cycle.set()
+            assert release.wait(timeout=10)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(learner.algorithm, "update", update)
+    try:
+        for generation in (1, 2):
+            plan = exchange(server, context, RLTRequest(SESSION, generation, 0, 0, {"value": 0}))
+            assert plan.policy_version == 0
+            exchange(server, context, next_request(plan, count=4, truncated=True))
+        assert second_cycle.wait(timeout=10)
+        # Training proceeds without a third completed episode or an RPC to sync.
+        assert runtime.planner.policy_version == 8 and learner._applied_version == 8
+        plan = exchange(server, context, RLTRequest(SESSION, 3, 0, 0, {"value": 0}))
+        assert plan.policy_version == 8 and runtime.planner.actor.rollout_version == 8
+        actions = plan.actions.clone()
+        release.set()
+        with learner._condition:
+            assert learner._condition.wait_for(lambda: learner._applied_version == 16, timeout=10)
+        assert runtime.planner.policy_version == 16
+        assert runtime.planner.pending.plan.policy_version == 8
+        torch.testing.assert_close(runtime.planner.pending.plan.actions, actions, rtol=0, atol=0)
+        exchange(server, context, next_request(plan, count=4, truncated=True))
+        next_plan = exchange(server, context, RLTRequest(SESSION, 4, 0, 0, {"value": 0}))
+        assert next_plan.policy_version == 16
+        assert [row.policy_version for row in runtime.replay._data] == [0, 0, 8]
+    finally:
+        release.set()
+        server.stop()
+    assert not runtime.learner._thread.is_alive()
+    assert (tmp_path / "learner" / SESSION / "final" / "manifest.json").is_file()
+
+
+@pytest.mark.parametrize("trained", [False, True])
+def test_online_server_resume_uses_only_an_available_actor(tmp_path, monkeypatch, trained):
+    server, context = server_runtime(
+        tmp_path / "original_replay",
+        monkeypatch,
+        online=RLTOnlineConfig(
+            enabled=True, batch_size=2, max_cycles=1, checkpoint_dir=str(tmp_path / "original")
+        ),
+    )
+    try:
+        before = exchange(server, context, RLTRequest(SESSION, 1, 0, 0, {"value": 0}))
+        assert server._rlt_runtime.planner.actor is None
+        if trained:
+            exchange(server, context, next_request(before, count=4, truncated=True))
+            plan = exchange(server, context, RLTRequest(SESSION, 2, 0, 0, {"value": 0}))
+            exchange(server, context, next_request(plan, count=4, truncated=True))
+            learner = server._rlt_runtime.learner
+            with learner._condition:
+                assert learner._condition.wait_for(lambda: learner._applied_version == 8, timeout=10)
+    finally:
+        server.stop()
+    resumed, context = server_runtime(
+        tmp_path / "resumed_replay",
+        monkeypatch,
+        online=RLTOnlineConfig(
+            enabled=True,
+            resume_checkpoint=str(tmp_path / "original" / SESSION / "final"),
+            checkpoint_dir=str(tmp_path / "resumed"),
+        ),
+    )
+    try:
+        after = exchange(resumed, context, RLTRequest(SESSION, 1, 0, 0, {"value": 0}))
+        runtime = resumed._rlt_runtime
+        assert (runtime.planner.actor is not None) == trained
+        assert runtime.learner.algorithm.optimization_step == after.policy_version == (8 if trained else 0)
+        if trained:
+            assert runtime.learner._applied_version == 8
+            for key, value in runtime.learner.algorithm.policy.state_dict().items():
+                torch.testing.assert_close(runtime.planner.actor.state_dict()[key], value, rtol=0, atol=0)
+        else:
+            torch.testing.assert_close(after.actions, before.actions, rtol=0, atol=0)
+            exchange(resumed, context, next_request(after, count=4, truncated=True))
+            plan = exchange(resumed, context, RLTRequest(SESSION, 2, 0, 0, {"value": 0}))
+            exchange(resumed, context, next_request(plan, count=4, truncated=True))
+            with runtime.learner._condition:
+                assert runtime.learner._condition.wait_for(
+                    lambda: runtime.learner._applied_version == 8, timeout=10
+                )
+            assert runtime.planner.actor is not None
+    finally:
+        resumed.stop()
 
 
 def test_existing_server_entrypoints_complete_rlt_replay_and_clean_restart(tmp_path, monkeypatch):
@@ -114,6 +219,36 @@ def test_server_fails_closed_on_missing_receipt_and_no_duplicate_replay(tmp_path
         server.stop()
 
 
+@pytest.mark.parametrize("error_type", [RuntimeError, AssertionError])
+def test_empty_worker_exception_rejects_requests_after_failure_is_drained(tmp_path, monkeypatch, error_type):
+    server, context = server_runtime(tmp_path, monkeypatch)
+    runtime = server._rlt_runtime
+
+    def failed(value):
+        raise error_type()
+
+    runtime.features.hook = failed
+    try:
+        response = exchange(server, context, RLTRequest(SESSION, 1, 0, 0, {"value": 0}))
+        assert isinstance(response, RLTFailure)
+        assert response.message.startswith(error_type.__name__)
+        runtime.thread.join(timeout=2)
+        assert not runtime.thread.is_alive()
+        assert runtime.result is None  # The failure response has already been consumed.
+        payload = pickle.dumps(RLTRequest(SESSION, 2, 0, 0, {"value": 0}))
+        with pytest.raises(RuntimeError, match="stopped or failed"):
+            server.SendObservations(
+                send_bytes_in_chunks(payload, services_pb2.Observation, silent=True), context
+            )
+        assert runtime.requests.empty() and not runtime.busy
+
+        # A non-CUDA failure permits an explicit clean session restart.
+        server.Ready(services_pb2.Empty(), context)
+        assert server._rlt_runtime is None
+    finally:
+        server.stop()
+
+
 def test_rlt_fatal_device_context_requires_process_restart(tmp_path, monkeypatch):
     server, context = server_runtime(tmp_path, monkeypatch)
 
@@ -132,7 +267,7 @@ def test_rlt_fatal_device_context_requires_process_restart(tmp_path, monkeypatch
 
 
 def test_missing_reward_provider_is_rejected_before_constructing_or_connecting_robot(tmp_path, monkeypatch):
-    import lerobot.async_inference.client.robot_client_deployment as module
+    import lerobot.async_inference.client.runtime.deployment as module
 
     monkeypatch.setattr(
         module,

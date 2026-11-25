@@ -48,6 +48,7 @@ class OpenArmFollower(Robot):
     def __init__(self, config: OpenArmFollowerConfig):
         super().__init__(config)
         self.config = config
+        self.gripper_action_keys = ("gripper.pos",) if "gripper" in config.motor_config else ()
 
         # Arm motors
         motors: dict[str, Motor] = {}

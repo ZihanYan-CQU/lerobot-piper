@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from lerobot.async_inference.client.rlt_runtime import ManualReward, RemoteRLTClient
+from lerobot.async_inference.client.runtime.rlt import ManualReward, RemoteRLTClient
 from lerobot.rl.rlt.rollout import RewardSignal
 from tests.async_inference.test_robot_client_deployment import _make_client
 
@@ -21,6 +21,93 @@ def runtime_for(client):
     runtime.scheduler = SimpleNamespace(close=lambda: None)
     client._rlt_runtime = runtime
     return runtime
+
+
+@pytest.mark.parametrize("reports_targets", [False, True])
+def test_first_rlt_command_uses_measured_positions_in_action_order(tmp_path, monkeypatch, reports_targets):
+    client = _make_client(tmp_path)
+    client.config.continuous_observation = False
+    client.config.observation_max_age_s = 2
+    runtime = runtime_for(client)
+    feedback = {"encoder_c": 6.0, "encoder_a": 2.0, "encoder_b": 4.0}
+    if reports_targets:
+        feedback.update(dict.fromkeys(client.robot.action_features, -10.0))
+    monkeypatch.setattr(client.robot, "observation_features", dict.fromkeys(feedback, float))
+    monkeypatch.setattr(client.robot, "get_observation", feedback.copy)
+    monkeypatch.setattr(
+        client.robot,
+        "read_joint_positions",
+        lambda: {
+            "motor_3.pos": feedback["encoder_c"],
+            "motor_1.pos": feedback["encoder_a"],
+            "motor_2.pos": feedback["encoder_b"],
+        },
+    )
+    commands = []
+
+    def send(action):
+        commands.append(action)
+        return action
+
+    def execute_once(raw, step, **kwargs):
+        assert raw == {**feedback, "task": client.task}
+        step(torch.zeros(3))
+        client.shutdown_event.set()
+
+    monkeypatch.setattr(client.robot, "send_action", send)
+    runtime.scheduler.run = execute_once
+    try:
+        assert client.start_rollout()
+        runtime.run()
+        assert client.worker_error is None
+        assert commands == [
+            {"motor_1.pos": 1.0, "motor_2.pos": 2.0, "motor_3.pos": 3.0},
+            dict.fromkeys(client.robot.action_features, 0.0),
+        ]
+    finally:
+        client.stop()
+
+
+def test_default_position_reader_reuses_the_captured_observation(tmp_path, monkeypatch):
+    client = _make_client(tmp_path)
+    observation = {"motor_3.pos": 3.0, "motor_2.pos": 2.0, "motor_1.pos": 1.0, "camera": object()}
+    monkeypatch.setattr(client.robot, "get_observation", lambda: pytest.fail("Second sensor capture"))
+    try:
+        positions = client._read_action_pose(observation)
+        assert list(positions.items()) == [("motor_1.pos", 1.0), ("motor_2.pos", 2.0), ("motor_3.pos", 3.0)]
+    finally:
+        client.stop()
+
+
+def test_reset_during_initial_position_read_allows_next_rollout(tmp_path, monkeypatch):
+    client = _make_client(tmp_path)
+    client.config.continuous_observation = False
+    runtime = runtime_for(client)
+    reading = threading.Event()
+
+    def read_positions():
+        if not reading.is_set():
+            reading.set()
+            assert cancelled.wait(timeout=2)
+            raise OSError("Feedback read interrupted")
+        return dict.fromkeys(client.robot.action_features, 0.0)
+
+    monkeypatch.setattr(client.robot, "read_joint_positions", read_positions)
+    runtime.scheduler.run = lambda *args, **kwargs: client.shutdown_event.set()
+    worker = threading.Thread(target=runtime.run, daemon=True)
+    try:
+        assert client.start_rollout()
+        cancelled = runtime.cancelled
+        worker.start()
+        assert reading.wait(timeout=2)
+        assert client.reset_rollout()
+        assert client.start_rollout()
+        worker.join(timeout=2)
+        assert not worker.is_alive() and client.worker_error is None
+    finally:
+        client.stop()
+        if worker.ident is not None:
+            worker.join(timeout=2)
 
 
 @pytest.mark.parametrize("continuous", [False, True])

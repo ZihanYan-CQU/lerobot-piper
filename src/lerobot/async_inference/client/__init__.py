@@ -1,1 +1,1 @@
-"""Robot execution, human intervention, and local data recording."""
+"""Remote robot command-line entry points. See README.md for configuration and implementation paths."""

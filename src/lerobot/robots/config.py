@@ -38,3 +38,6 @@ class RobotConfig(draccus.ChoiceRegistry, abc.ABC):
     @property
     def type(self) -> str:
         return self.get_choice_name(self.__class__)
+
+    def validate_reset_gripper_open_position(self, position: float) -> None:
+        """Check the configured gripper release target against device-specific limits, if any."""

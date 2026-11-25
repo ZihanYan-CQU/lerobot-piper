@@ -371,7 +371,8 @@ lerobot-eval="lerobot.scripts.lerobot_eval:main"
 lerobot-train="lerobot.scripts.lerobot_train:main"
 lerobot-train-tokenizer="lerobot.scripts.lerobot_train_tokenizer:main"
 lerobot-dataset-viz="lerobot.scripts.lerobot_dataset_viz:main"
-lerobot-review-dataset="lerobot.yzh.lerobot_review_dataset:main"
+lerobot-review-dataset="lerobot.yzh.dataset_tools.review:main"
+lerobot-merge-datasets="lerobot.yzh.dataset_tools.merge:main"
 wn-a100-monitor="lerobot.yzh.wn_a100.monitor:main"
 lerobot-info="lerobot.scripts.lerobot_info:main"
 lerobot-find-joint-limits="lerobot.scripts.lerobot_find_joint_limits:main"
@@ -409,11 +410,14 @@ torchvision = [{ index = "pytorch-cu128", marker = "sys_platform == 'linux'" }]
 [tool.setuptools.package-data]
 lerobot = [
     "envs/*.json",
+    "async_inference/client/README.md",
+    "async_inference/client/interventions/*/*.json",
     "annotations/steerable_pipeline/prompts/*.txt",
     "policies/pi05/rlinf/LICENSE",
     "policies/pi05/rlinf/README.md",
 ]
 "lerobot.yzh.wn_a100" = ["config.json"]
+"lerobot.yzh.github_upload" = ["start.sh", "config.example.toml", "README.md", "assets/*.svg", "assets/README.md"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -1,25 +1,23 @@
 """The virtual robot has its own registry keys and never overrides piper_follower."""
 
 import math
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from lerobot_robot_mujoco.assets import MenagerieModel
 
 from lerobot.configs import FeatureType, PolicyFeature
 from lerobot.envs.configs import EnvConfig
 from lerobot.robots.config import RobotConfig
 from lerobot.utils.constants import ACTION, OBS_IMAGES, OBS_STATE
 
+PIPER_MODEL = MenagerieModel("piper", "agilex_piper", "piper.xml", "piper.xml")
 ACTION_KEYS = tuple([f"joint_{i}.pos" for i in range(1, 7)] + ["gripper.pos"])
 TASK = "Pick up the red cube and place it in the green target area."
 
 
 def default_model_path() -> Path:
-    # The uv project installs this plugin editable from examples/piper_sim.
-    # Resolve its resource directory independently of uv's caller working directory.
-    repo_root = Path(__file__).resolve().parents[3]
-    root = Path(os.environ.get("PIPER_SIM_ASSETS", str(repo_root / "outputs/piper_sim/assets")))
-    return root / "piper.xml"
+    return PIPER_MODEL.default_path()
 
 
 @RobotConfig.register_subclass("piper_mujoco")

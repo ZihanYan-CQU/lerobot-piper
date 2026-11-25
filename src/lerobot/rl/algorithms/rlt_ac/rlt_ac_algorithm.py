@@ -19,7 +19,8 @@ from lerobot.policies.rlt_actor.configuration_rlt_actor import (
     OBS_RTC_MASK,
     OBS_RTC_PREFIX,
 )
-from lerobot.policies.rlt_actor.modeling_rlt_actor import RLTActorPolicy, mlp, validate_observation
+from lerobot.policies.rlt_actor.modeling_rlt_actor import RLTActorPolicy, validate_observation
+from lerobot.policies.rlt_actor.networks import critic_mlp
 from lerobot.rl.rlt.replay import feature_digest, replay_spec
 from lerobot.utils.constants import OBS_STATE
 
@@ -40,7 +41,7 @@ class RLTQEnsemble(nn.Module):
             size += config.reference_horizon * config.action_dim + config.execution_horizon * (
                 config.action_dim + 1
             )
-        self.heads = nn.ModuleList([mlp(size, config.hidden_dims, 1) for _ in range(2)])
+        self.heads = nn.ModuleList([critic_mlp(size, config.hidden_dims) for _ in range(2)])
 
     def forward(self, state: dict[str, Tensor], actions: Tensor) -> Tensor:
         pieces = [
@@ -74,6 +75,7 @@ class RLTACAlgorithm(RLAlgorithm):
         self.critic_target = copy.deepcopy(self.critic).eval().requires_grad_(False)
         self.optimizers = {}
         self.optimization_step = 0
+        self.generator = None
 
     def make_optimizers_and_scheduler(self):
         # RLTrainer calls this too; never replace optimizers restored from a checkpoint.
@@ -178,16 +180,23 @@ class RLTACAlgorithm(RLAlgorithm):
         discount = torch.tensor(self.config.discount, device=self.device, dtype=torch.float32)
         powers = discount.pow(torch.arange(k, device=self.device))
         reward = (batch["reward"] * batch["valid"] * powers).sum(-1)
-        next_action = self.policy(batch["next_state"], deterministic=True)
+        next_action = self.policy(batch["next_state"], deterministic=False, generator=self.generator)
         next_q = self.critic_target(batch["next_state"], next_action).min(-1).values
         bootstrap = discount.pow(batch["valid"].sum(-1)) * (~batch["done"]).float()
         return reward + bootstrap * next_q
 
     def actor_loss(self, batch: dict) -> tuple[Tensor, dict]:
-        actions = self.policy(batch["state"], reference_dropout_prob=self.config.reference_dropout_prob)
-        q = self.critic(batch["state"], actions)[:, 0]
         reference = batch["state"][OBS_REFERENCE][:, : self.policy.config.execution_horizon]
         target = torch.where(batch["human"][..., None], batch["action"], reference)
+        # RLinf apply_rlt_interventions relabels the actor's conditioning input,
+        # not just its BC target. Keep replay/raw RTC continuation immutable.
+        actor_reference = batch["state"][OBS_REFERENCE].clone()
+        actor_reference[:, : self.policy.config.execution_horizon] = target
+        actor_state = batch["state"] | {OBS_REFERENCE: actor_reference}
+        actions = self.policy(
+            actor_state, reference_dropout_prob=self.config.reference_dropout_prob, generator=self.generator
+        )
+        q = self.critic(batch["state"], actions)[:, 0]
         error = (actions - target).square().mean(-1)
         valid = batch["valid"]
         if self.policy.config.rtc_prefix_steps:
@@ -206,18 +215,21 @@ class RLTACAlgorithm(RLAlgorithm):
         q_loss = (q * free_windows).sum() / free_windows.sum().clamp_min(1)
         return -self.config.q_weight * q_loss + self.config.bc_weight * bc, metrics
 
-    def _step(self, loss: Tensor, module: nn.Module, optimizer) -> float:
+    def _step(self, loss: Tensor, optimizer) -> float:
         if not torch.isfinite(loss):
             raise FloatingPointError("Non-finite RLT loss; optimizer update rejected")
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         maximum = self.config.grad_clip_norm or float("inf")
-        norm = nn.utils.clip_grad_norm_(module.parameters(), maximum, error_if_nonfinite=True)
+        # Match RLinf update_one_epoch: each optimizer clears only its own
+        # group, while model.clip_grad_norm_ sees both groups. Gradients persist
+        # until that group's next zero_grad (and must be saved for exact resume).
+        parameters = [*self.critic.parameters(), *self.policy.parameters()]
+        norm = nn.utils.clip_grad_norm_(parameters, maximum, error_if_nonfinite=True)
         optimizer.step()
-        optimizer.zero_grad(set_to_none=True)
         return norm.item()
 
-    def update(self, batch_iterator: Iterator[dict]) -> TrainingStats:
+    def update(self, batch_iterator: Iterator[dict], *, train_actor: bool = True) -> TrainingStats:
         self.make_optimizers_and_scheduler()
         batch = self._prepare_batch(next(batch_iterator))
         stats = TrainingStats()
@@ -226,30 +238,30 @@ class RLTACAlgorithm(RLAlgorithm):
             target = self.target_values(batch)
             q = self.critic(batch["state"], batch["critic_action"])
             loss = (q - target[:, None]).square().mean()
-            stats.grad_norms["critic"] = self._step(loss, self.critic, self.optimizers["critic"])
+            stats.grad_norms["critic"] = self._step(loss, self.optimizers["critic"])
             stats.losses["critic_loss"] = loss.item()
             free = batch["valid"]
             if self.policy.config.rtc_prefix_steps:
                 free = free & ~batch["state"][OBS_RTC_MASK].bool()
-            if (self.optimization_step + 1) % self.config.actor_update_freq == 0 and free.any():
-                self.critic.requires_grad_(False)
-                try:
-                    actor_loss, metrics = self.actor_loss(batch)
-                    stats.grad_norms["actor"] = self._step(actor_loss, self.policy, self.optimizers["actor"])
-                    stats.losses["actor_loss"] = actor_loss.item()
-                    stats.extra.update(metrics)
-                finally:
-                    self.critic.requires_grad_(True)
-            with torch.no_grad():
-                for target_parameter, parameter in zip(
-                    self.critic_target.parameters(), self.critic.parameters(), strict=True
-                ):
-                    target_parameter.lerp_(parameter, self.config.target_update_weight)
+            if train_actor and self.optimization_step % self.config.actor_update_freq == 0 and free.any():
+                actor_loss, metrics = self.actor_loss(batch)
+                stats.grad_norms["actor"] = self._step(actor_loss, self.optimizers["actor"])
+                stats.losses["actor_loss"] = actor_loss.item()
+                stats.extra.update(metrics)
+            if self.optimization_step % self.config.target_update_freq == 0:
+                self._update_target()
         self.optimization_step += 1
         stats.extra.update(
             {"target_q": target.mean().item(), "executed_steps": batch["valid"].sum(-1).float().mean().item()}
         )
         return stats
+
+    @torch.no_grad()
+    def _update_target(self):
+        for target_parameter, parameter in zip(
+            self.critic_target.parameters(), self.critic.parameters(), strict=True
+        ):
+            target_parameter.lerp_(parameter, self.config.target_update_weight)
 
     def get_weights(self):
         return {

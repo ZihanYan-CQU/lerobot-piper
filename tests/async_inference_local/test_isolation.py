@@ -32,16 +32,17 @@ def test_no_static_import_of_remote_deployment_or_transport():
 
 
 @pytest.mark.parametrize("entrypoint", ["deploy", "dagger"])
-def test_entrypoint_and_pi05_model_import_with_remote_modules_blocked(entrypoint):
+def test_entrypoint_and_pi05_model_import_without_remote_modules_or_piper_sdk(entrypoint):
     # Fresh interpreter also catches indirect imports through reusable components.
     script = """
 import importlib.abc
 import sys
-class BlockRemote(importlib.abc.MetaPathFinder):
+class BlockOptionalModules(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if any(fullname == n or fullname.startswith(n + '.') for n in ('lerobot.async_inference', 'lerobot.transport')):
-            raise AssertionError('Remote dependency: ' + fullname)
-sys.meta_path.insert(0, BlockRemote())
+        blocked = ('lerobot.async_inference', 'lerobot.transport', 'pyAgxArm')
+        if any(fullname == n or fullname.startswith(n + '.') for n in blocked):
+            raise AssertionError('Unexpected dependency: ' + fullname)
+sys.meta_path.insert(0, BlockOptionalModules())
 sys.path.insert(0, sys.argv[1])
 import lerobot
 lerobot.__path__.insert(0, sys.argv[2])
@@ -69,3 +70,5 @@ main()
     assert result.returncode == 0, result.stderr
     assert "--inference.device" in result.stdout
     assert "--server_address" not in result.stdout
+    if entrypoint == "deploy":
+        assert "so101_follower" in result.stdout

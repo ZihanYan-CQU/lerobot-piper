@@ -1,0 +1,12 @@
+{
+  "robot": {
+    "type": "piper_follower"
+  },
+  "intervention": {
+    "type": "piper",
+    "hardware": {
+      "master_can_name": "can_master",
+      "follower_can_name": "can_follower"
+    }
+  }
+}

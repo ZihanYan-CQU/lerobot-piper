@@ -45,6 +45,7 @@ def rlt_config(**kwargs):
         **(
             {
                 "use_rlt": True,
+                "rlt_training_mode": "frozen_vla",
                 "rlt_embed_dim": 16,
                 "rlt_num_heads": 4,
                 "rlt_num_layers": 1,
@@ -335,7 +336,7 @@ def test_joint_loss_preserves_rtc_padding_and_per_sample_weights(tiny_networks):
         torch.manual_seed(23)
         vector, metrics = policy(batch, reduction="none")
         expected_vla = _reduce_training_rtc_loss(
-            captured["outputs"]["vla_loss"][:, :, :3],
+            captured["outputs"]["vla_loss"],
             captured["prefix_mask"],
             reduction="none",
             action_is_pad=batch["action_is_pad"],
@@ -346,7 +347,7 @@ def test_joint_loss_preserves_rtc_padding_and_per_sample_weights(tiny_networks):
         # Preserve LeRobot's global valid-action reduction in mean mode; it
         # intentionally differs from equally weighting differently padded samples.
         global_vla = _reduce_training_rtc_loss(
-            captured["outputs"]["vla_loss"][:, :, :3],
+            captured["outputs"]["vla_loss"],
             captured["prefix_mask"],
             reduction="mean",
             action_is_pad=batch["action_is_pad"],
@@ -359,6 +360,30 @@ def test_joint_loss_preserves_rtc_padding_and_per_sample_weights(tiny_networks):
     finally:
         handle.remove()
         policy.model.forward = original
+
+
+def test_joint_policy_uses_global_token_mean_and_all_action_channels(tiny_networks, monkeypatch):
+    policy = PI05Policy(rlt_config(rlt_training_mode="joint", rlt_alpha=0.3))
+    batch = {name: value.repeat(2, *([1] * (value.ndim - 1))) for name, value in training_batch().items()}
+    captured = {}
+    original = policy.model.forward
+
+    def trace(*args, **kwargs):
+        output = original(*args, **kwargs)
+        captured.update(output)
+        return output
+
+    monkeypatch.setattr(policy.model, "forward", trace)
+    scalar, _ = policy(batch)
+    torch.testing.assert_close(scalar, captured["rlt_loss"].mean() + 0.3 * captured["vla_loss"].mean())
+    # Exercise the integration reduction with explicitly unequal valid counts.
+    features = torch.randn(2, 6, 32)
+    mask = torch.tensor([[True, False, False, False, False, False], [True] * 6])
+    actual = policy.model._rlt_forward(features, mask, torch.zeros(2, 2, dtype=torch.long))
+    expected, _ = policy.model.rlt_module.loss(features, mask)
+    torch.testing.assert_close(actual.mean(), expected)
+    unweighted = policy.model.rlt_module(features, mask).mean()
+    assert not torch.isclose(actual.mean(), unweighted, rtol=1e-4)
 
 
 @pytest.mark.parametrize("peft", [False, True])

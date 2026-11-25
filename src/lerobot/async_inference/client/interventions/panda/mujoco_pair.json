@@ -1,0 +1,11 @@
+{
+  "robot": {
+    "type": "mujoco_panda",
+    "action_keys": ["joint1.pos", "joint2.pos", "joint3.pos", "joint4.pos", "joint5.pos", "joint6.pos", "joint7.pos", "jaw_width.pos"],
+    "observation_keys": ["joint1.encoder", "joint2.encoder", "joint3.encoder", "joint4.encoder", "joint5.encoder", "joint6.encoder", "joint7.encoder", "jaw_width.encoder"]
+  },
+  "intervention": {
+    "type": "mujoco_panda_pair"
+  },
+  "reset_gripper_open_position": 0.07
+}

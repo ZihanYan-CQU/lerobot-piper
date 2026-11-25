@@ -43,6 +43,13 @@ def test_home_and_exit_use_j(monkeypatch):
     assert disabled == [{"enable": False}]
 
 
+def test_temperature_snapshot_skips_unavailable_joint_feedback():
+    bus, _ = make_bus()
+    sample = SimpleNamespace(msg=SimpleNamespace(motor_temp=43, foc_temp=55))
+    bus.piper.get_driver_states = lambda index: sample if index == 3 else None
+    assert bus.read_temperatures() == {"joint_3.motor": 43.0, "joint_3.driver": 55.0}
+
+
 def test_streaming_resumes_js_after_calibration():
     bus, calls = make_bus()
     robot = PIPERFollower.__new__(PIPERFollower)

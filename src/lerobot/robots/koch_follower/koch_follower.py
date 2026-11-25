@@ -43,6 +43,7 @@ class KochFollower(Robot):
 
     config_class = KochFollowerConfig
     name = "koch_follower"
+    gripper_action_keys = ("gripper.pos",)
 
     def __init__(self, config: KochFollowerConfig):
         super().__init__(config)

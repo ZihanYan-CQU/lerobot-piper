@@ -1,0 +1,204 @@
+{
+  "schema_version": 1,
+  "repository": "https://github.com/RLinf/RLinf",
+  "commit": "cce237cbe8ae6f2887766056998369e1694bbbfd",
+  "resolved_ref": "refs/heads/main",
+  "retrieved_on": "2026-11-12",
+  "source_license": "Apache-2.0",
+  "scope": "Audited sources and OpenPI wheel for isolated reference tests; no pretrained weights or full RLinf training runtime are installed.",
+  "local_pi05_network_reference": "061c4cce80bbab998ef90585475d3f51290a2dfa",
+  "files": [
+    {
+      "path": "examples/offline_rl/config/recap_compute_returns.yaml",
+      "sha256": "4e7bacdd968daa4c6da1c8027ba75c60f16b1c14a6fc32df1d8182d8f3bb8051",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/examples/offline_rl/config/recap_compute_returns.yaml"
+    },
+    {
+      "path": "examples/offline_rl/config/recap_compute_advantages.yaml",
+      "sha256": "2dbd4b3eb8fe8c5e4e478f0b0c0248a8ede2c2ecb63840a04ba32f09a0eb71a8",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/examples/offline_rl/config/recap_compute_advantages.yaml"
+    },
+    {
+      "path": "examples/offline_rl/config/recap_value_model_sft.yaml",
+      "sha256": "e183ae0eacc1bf48f94b0c22cb9eb2ef90c667303f4557c7de946dfdac887535",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/examples/offline_rl/config/recap_value_model_sft.yaml"
+    },
+    {
+      "path": "examples/offline_rl/config/model/recap_value_model.yaml",
+      "sha256": "2639d2a04997f51344d0b72fd08e65c69daf687b51956780c54039fd6e5a648b",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/examples/offline_rl/config/model/recap_value_model.yaml"
+    },
+    {
+      "path": "examples/offline_rl/config/cfg_rl_openpi.yaml",
+      "sha256": "4ed6d9915585f9f5807916ea9c10af02b174a090af1b166244a3f124e7c40566",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/examples/offline_rl/config/cfg_rl_openpi.yaml"
+    },
+    {
+      "path": "examples/offline_rl/advantage_labeling/recap/process/compute_returns.py",
+      "sha256": "db83d7296ad41b25bb914b743d42729bb2e4e664a735ede644c474b36a6151cf",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/examples/offline_rl/advantage_labeling/recap/process/compute_returns.py"
+    },
+    {
+      "path": "examples/offline_rl/advantage_labeling/recap/process/compute_advantages.py",
+      "sha256": "4f482b7bd16f2c3d16be06e83b9e5d4eb70d2e67fc79d1ee6ff16b6354ea511d",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/examples/offline_rl/advantage_labeling/recap/process/compute_advantages.py"
+    },
+    {
+      "path": "rlinf/algorithms/offline/process/advantage.py",
+      "sha256": "4cb2714cdeea34955480809a8ebc0b46aa1531b492b809c0b954dff141269020",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/rlinf/algorithms/offline/process/advantage.py"
+    },
+    {
+      "path": "rlinf/models/embodiment/value_model/recap/configuration.py",
+      "sha256": "2a2680988d7533ea94de1219026927c9bc66743c3fe4bfd872c1eb694c5d9b79",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/rlinf/models/embodiment/value_model/recap/configuration.py"
+    },
+    {
+      "path": "rlinf/models/embodiment/value_model/recap/value_expert.py",
+      "sha256": "77f19bbecee3376c289f6789e4b50b11dd2f26141519a22532f78c7429b632a4",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/rlinf/models/embodiment/value_model/recap/value_expert.py"
+    },
+    {
+      "path": "rlinf/models/embodiment/value_model/recap/modeling_critic.py",
+      "sha256": "7a8d38c9d39c6c36795099c16f2439bca1e0de154dca67caf7178b1bf0b589e5",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/rlinf/models/embodiment/value_model/recap/modeling_critic.py"
+    },
+    {
+      "path": "rlinf/models/embodiment/openpi_cfg/openpi_cfg_action_model.py",
+      "sha256": "41312d95e0279a877c62ec6abc1256e5b0a166e1c9caf597ae6dd6ed8aedbc49",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/rlinf/models/embodiment/openpi_cfg/openpi_cfg_action_model.py"
+    },
+    {
+      "path": "rlinf/data/datasets/recap/value_dataset.py",
+      "sha256": "ff978e8ee3a5203bdd9e42f5450617f38c5b2ad96c87482a23a1895520cd1b61",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/rlinf/data/datasets/recap/value_dataset.py"
+    },
+    {
+      "path": "rlinf/data/datasets/recap/cfg_model.py",
+      "sha256": "aff790db8800711aa1c98a0ea9bc8222729d058ad2fb8e40aaf1be8dc97d0aa2",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/rlinf/data/datasets/recap/cfg_model.py"
+    },
+    {
+      "path": "rlinf/models/embodiment/value_model/recap/processing.py",
+      "sha256": "6760d45099bd7c79f7e23ec190c73ea3d8add7c64796b9f7785cc27e30ebf71f",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/rlinf/models/embodiment/value_model/recap/processing.py",
+      "retrieved_on": "2026-11-13"
+    },
+    {
+      "path": "rlinf/models/embodiment/value_model/value_common/image_text_processing.py",
+      "sha256": "2deb7f9b7f91432d7fc10b7b026ac7cad2f367784f6f3663ff0ded2d6409e37e",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/rlinf/models/embodiment/value_model/value_common/image_text_processing.py",
+      "retrieved_on": "2026-11-13"
+    },
+    {
+      "path": "rlinf/models/embodiment/value_model/recap/data_collator.py",
+      "sha256": "44a1b528560487a094156302b8b62a3baf658a86f7199400c5f86847d8b83e7c",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/rlinf/models/embodiment/value_model/recap/data_collator.py",
+      "retrieved_on": "2026-11-13"
+    },
+    {
+      "path": "rlinf/workers/sft/fsdp_value_sft_worker.py",
+      "sha256": "32685abbc0e87c4457cb08459d447b4e3f98c4e38d62f363ea2c3b44cac83a73",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/rlinf/workers/sft/fsdp_value_sft_worker.py",
+      "retrieved_on": "2026-11-13"
+    },
+    {
+      "path": "rlinf/hybrid_engines/fsdp/fsdp_model_manager.py",
+      "sha256": "c7fe3719fcfbb17646e3b51a7bb666dd287043c22990edecd750e0b2d5e58e03",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/rlinf/hybrid_engines/fsdp/fsdp_model_manager.py",
+      "retrieved_on": "2026-11-13"
+    },
+    {
+      "path": "pyproject.toml",
+      "sha256": "41f9f46fd0a3f49865a48abbcb95f9548e0ae1a76a4e492925626586e16df3a1",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/pyproject.toml",
+      "retrieved_on": "2026-11-13"
+    },
+    {
+      "path": "rlinf/hybrid_engines/fsdp/utils.py",
+      "sha256": "a44dbf9eeb39dd34ccf2e92db04de8f90e7e42f552ae6918f9acde6a8c35b446",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/rlinf/hybrid_engines/fsdp/utils.py",
+      "retrieved_on": "2026-11-13"
+    },
+    {
+      "path": "rlinf/data/datasets/recap/common.py",
+      "sha256": "4e71a3b37054bb6e626378686e67fbac70868f81f4b3f88163116a9015bf6bf5",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/rlinf/data/datasets/recap/common.py",
+      "retrieved_on": "2026-11-13"
+    },
+    {
+      "path": "rlinf/workers/sft/fsdp_cfg_worker.py",
+      "sha256": "0f07c1a8066944f7295647ecd84e2f971529a8ec6db7260fd9ed51d828ee5d72",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/rlinf/workers/sft/fsdp_cfg_worker.py",
+      "retrieved_on": "2026-11-13"
+    },
+    {
+      "path": "rlinf/runners/sft_runner.py",
+      "sha256": "e125b3b20cc922e82c1f64ad44b141a0c068146e7de2d34df005db60913b1f7e",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/rlinf/runners/sft_runner.py",
+      "retrieved_on": "2026-11-13"
+    },
+    {
+      "path": "requirements/install.sh",
+      "sha256": "f218c2c684109e6f1531025c58628a079ef3c38166b136e80933925f4676ce30",
+      "url": "https://github.com/RLinf/RLinf/blob/cce237cbe8ae6f2887766056998369e1694bbbfd/requirements/install.sh",
+      "retrieved_on": "2026-11-13"
+    }
+  ],
+  "external_sources": [
+    {
+      "distribution": "rlinf-openpi",
+      "version": "0.1.1",
+      "selected_by": "requirements/install.sh: install_openpi_model, libero branch",
+      "retrieved_on": "2026-11-13",
+      "artifact_url": "https://files.pythonhosted.org/packages/61/68/10fe7fa94cc4469599081343acef14db5af05f2a3f40cd7aa7f319364250/rlinf_openpi-0.1.1-py3-none-any.whl",
+      "artifact_sha256": "e7b8e6e61d575487bce63e89dee5e7af7834904ee07152bcbbd5b58c06e4c47d",
+      "files": [
+        {
+          "path": "openpi/models_pytorch/preprocessing_pytorch.py",
+          "sha256": "6a44e91be2d7a724c6140d2cc98ed0a631b8d38bbb29f63b380a0a19f903bbf6"
+        },
+        {
+          "path": "openpi/models_pytorch/gemma_pytorch.py",
+          "sha256": "08fd8d750519f0fb44fc5173311e50a30f4c8f32c02e51244b4f8e47b32cd52f"
+        },
+        {
+          "path": "openpi/models_pytorch/pi0_pytorch.py",
+          "sha256": "0c7b9f1de02ed886da49035e3fa1b38efea46eb6209489cb4f594f777f97b70c"
+        },
+        {
+          "path": "openpi/shared/image_tools.py",
+          "sha256": "0f8fcb355288119e56acb56d550c1cc1f3a9edddceb0dc5b319f955943ef7767"
+        },
+        {
+          "path": "openpi/models/tokenizer.py",
+          "sha256": "965be8b3c393a6811875bbc32da9e01a5d01cc2f87802de801cf7293e049748c"
+        },
+        {
+          "path": "openpi/transforms.py",
+          "sha256": "a1b94e9e72849a18834778f229c6bb389a495eb7fbe0aa800edea728b9424ff4"
+        },
+        {
+          "path": "openpi/models_pytorch/transformers_replace/models/gemma/configuration_gemma.py",
+          "sha256": "26fd0d0f52730ab32b6f337eb73ae9a26cb71ae0915bc49eced1d0e2ed8d0ec6"
+        },
+        {
+          "path": "openpi/models_pytorch/transformers_replace/models/gemma/modeling_gemma.py",
+          "sha256": "17eeb54e277939e58cd6f8a92719a275e36baf0c9f463b2754227d42f87aedde"
+        },
+        {
+          "path": "openpi/models_pytorch/transformers_replace/models/paligemma/modeling_paligemma.py",
+          "sha256": "c945d330b829264f927f3ee5339f977238631772de07a28e855e265bb85fd53c"
+        },
+        {
+          "path": "openpi/models_pytorch/transformers_replace/models/siglip/check.py",
+          "sha256": "466e8eb7887ac5ccc98118a3169298d6ab65a284d834bae74751e3854dbc4245"
+        },
+        {
+          "path": "openpi/models_pytorch/transformers_replace/models/siglip/modeling_siglip.py",
+          "sha256": "ef2e99500f263fdd78db9d4d9a255e29d844eb92f53c25ad640f8056700ef84b"
+        }
+      ]
+    }
+  ]
+}

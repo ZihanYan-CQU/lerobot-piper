@@ -12,7 +12,7 @@ import pytest
 import torch
 
 from examples.tutorial.pi05 import train_rlt_stage2 as cli
-from lerobot.async_inference.client.rlt_runtime import RemoteRLTClient, RLTOverlapExecutor
+from lerobot.async_inference.client.runtime.rlt import RemoteRLTClient, RLTOverlapExecutor
 from lerobot.async_inference.shared.rlt_remote import RLTFailure
 from lerobot.policies.rlt_actor import RLTActorPolicy
 from lerobot.policies.rlt_actor.configuration_rlt_actor import OBS_RTC_MASK, OBS_RTC_PREFIX
@@ -31,7 +31,7 @@ from tests.rl.test_rlt_rtc import SESSION, next_request, planner
 def test_short_success_reward_bootstraps_into_preceding_full_window(prefix, planned_value):
     torch.manual_seed(1)
     cfg = config(rtc_prefix_steps=prefix, reference_horizon=14)
-    algorithm = learner(cfg, critic_lr=0.003, target_update_weight=1.0, actor_update_freq=100000)
+    algorithm = learner(cfg, discount=0.99, critic_lr=0.003, target_update_weight=1.0)
     with torch.no_grad():
         for parameter in algorithm.policy.parameters():
             parameter.zero_()
@@ -57,7 +57,7 @@ def test_short_success_reward_bootstraps_into_preceding_full_window(prefix, plan
     replay.add(row)
     data = replay.sample(2)
     for _ in range(350):
-        algorithm.update(iter([data]))
+        algorithm.update(iter([data]), train_actor=False)
     prepared = algorithm._prepare_batch(data)
     expected = torch.full((2,), 0.99**2)
     torch.testing.assert_close(
@@ -195,7 +195,7 @@ def test_old_critic_checkpoint_rejects_resume_but_actor_remains_loadable(tmp_pat
     replay.add(transition())
     saved = save_checkpoint(tmp_path / "checkpoint", algorithm, replay)
     manifest = json.loads((saved / "manifest.json").read_text())
-    assert manifest["format_version"] == 2
+    assert manifest["format_version"] == 3
     manifest["format_version"] = 1
     (saved / "manifest.json").write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="Legacy RLT critic/optimizer"):
@@ -330,6 +330,102 @@ def test_failure_arriving_during_prefix_stops_at_the_next_policy_tick():
         scheduler.close()
 
 
+@pytest.mark.parametrize("arrival_offset", [-0.01, 0.0, 0.01])
+def test_completed_response_checks_arrival_budget_before_unsent_prefix(monkeypatch, arrival_offset):
+    owner, _, _ = planner()
+    clock, sent = [10.0], []
+    monkeypatch.setattr(
+        "lerobot.async_inference.client.runtime.rlt.time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    budget = 3 / 50 - 0.005
+
+    def exchange(request):
+        if request.window == 1:
+            clock[0] += budget + arrival_offset
+        return owner.process(request)
+
+    scheduler = immediate_scheduler(exchange, fps=50)
+
+    def step(action):
+        sent.append(action)
+        return ExecutedStep({"value": len(sent)}, action, 0.0, terminated=len(sent) == 17)
+
+    try:
+        if arrival_offset > 0:
+            with pytest.raises(TimeoutError, match="prefix timing budget"):
+                scheduler.run({"value": 0}, step, generation=1)
+            assert len(sent) == 10
+        else:
+            scheduler.run({"value": 0}, step, generation=1)
+            assert len(sent) == 17
+    finally:
+        scheduler.close()
+
+
+@pytest.mark.parametrize(
+    "ready_after,late,outcome",
+    [
+        (1, True, None),
+        (2, True, None),
+        (3, True, None),
+        (1, False, None),
+        (1, True, "terminated"),
+        (1, True, "truncated"),
+    ],
+)
+def test_response_arriving_during_prefix_stops_at_next_tick_without_losing_terminal_receipt(
+    monkeypatch, ready_after, late, outcome
+):
+    owner, _, replay = planner()
+    clock, sent, pending = [10.0], [], {}
+    monkeypatch.setattr(
+        "lerobot.async_inference.client.runtime.rlt.time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    scheduler = immediate_scheduler(owner.process, fps=50)
+    submit = scheduler.pool.submit
+
+    def defer_overlap(function, request):
+        if request.window == 1:
+            pending.update(function=function, request=request, future=Future())
+            return pending["future"]
+        return submit(function, request)
+
+    scheduler.pool.submit = defer_overlap
+    boundary = 10 + ready_after if outcome else 17
+
+    def step(action):
+        sent.append(action)
+        if len(sent) == 10 + ready_after:
+            clock[0] += 0.06 if late else 0.04  # The arrival budget is 0.055 seconds.
+            pending["future"].set_result(pending["function"](pending["request"]))
+            # A slow callback must not turn an on-time arrival into a late arrival.
+            clock[0] += 0.1
+        ended = len(sent) == boundary
+        return ExecutedStep(
+            {"value": len(sent)},
+            action,
+            0.0,
+            terminated=ended and outcome != "truncated",
+            truncated=ended and outcome == "truncated",
+        )
+
+    try:
+        if late and outcome is None:
+            with pytest.raises(TimeoutError, match="prefix timing budget"):
+                scheduler.run({"value": 0}, step, generation=1)
+            assert len(sent) == 10 + ready_after
+            assert len(replay) == 1  # No fabricated receipt for the aborted window.
+        else:
+            scheduler.run({"value": 0}, step, generation=1)
+            assert len(sent) == boundary
+            assert len(replay) == 2
+            assert replay._data[-1].valid_steps == boundary - 10
+            assert replay._data[-1].terminated == (outcome != "truncated")
+            assert replay._data[-1].truncated == (outcome == "truncated")
+    finally:
+        scheduler.close()
+
+
 def test_inflight_cold_request_is_bounded_by_sensor_deadline():
     owner, features, _ = planner()
     entered, release = threading.Event(), threading.Event()
@@ -354,7 +450,7 @@ def test_inflight_cold_request_is_bounded_by_sensor_deadline():
 def test_cold_deadline_includes_sensor_age_and_inference_time(monkeypatch, delay, expired):
     owner, _, _ = planner()
     clock, sent = [10.0], []
-    monkeypatch.setattr("lerobot.async_inference.client.rlt_runtime.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("lerobot.async_inference.client.runtime.rlt.time.monotonic", lambda: clock[0])
 
     def exchange(request):
         if request.window == 0:

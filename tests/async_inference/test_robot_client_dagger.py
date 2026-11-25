@@ -10,20 +10,22 @@ import time
 import pytest
 import torch
 
-import lerobot.async_inference.client.robot_client_dagger as dagger_module
-from lerobot.async_inference.client.piper_hil_dagger import (
-    PiperDaggerHardwareError,
+import lerobot.async_inference.client.robot_client_dagger as dagger_entry
+import lerobot.async_inference.client.runtime.dagger as dagger_module
+from lerobot.async_inference.client.configs.dagger import RobotClientDaggerConfig
+from lerobot.async_inference.client.interventions import InterventionController
+from lerobot.async_inference.client.interventions.piper.bridge import (
     PiperHandoverAlignmentError,
+    PiperHardwareError,
 )
-from lerobot.async_inference.client.robot_client_dagger import (
+from lerobot.async_inference.client.robot_client_deployment import RobotClientDeployment, RolloutState
+from lerobot.async_inference.client.runtime.dagger import (
     DAggerPhase,
     RobotClientDagger,
-    RobotClientDaggerConfig,
     _collection_progress_postfix,
     _refresh_collection_progress,
     _render_status,
 )
-from lerobot.async_inference.client.robot_client_deployment import RobotClientDeployment, RolloutState
 from lerobot.async_inference.shared.helpers import TimedAction
 from lerobot.async_inference.shared.rtc_remote import RemoteRTCActionChunk, encode_rollout_observation_id
 from lerobot.light import NullStatusIndicator, StatusCue
@@ -33,7 +35,9 @@ from tests.async_inference.test_robot_client_deployment import (
 from tests.mocks.mock_robot import MockRobotConfig
 
 
-class _FakeController:
+class _FakeController(InterventionController):
+    reset_feedback_sources = ("master", "follower")
+
     def __init__(self):
         self.calls = []
         self.planned_commands = []
@@ -58,7 +62,10 @@ class _FakeController:
         self.calls.append("abort")
         return dict(self.pose)
 
-    def send_same_action(self, action):
+    def step_correction(self):
+        pass
+
+    def send_policy_action(self, action):
         performed = {key: float(value) for key, value in action.items()}
         self.pose = dict(performed)
         self.calls.append(("send", performed))
@@ -66,7 +73,7 @@ class _FakeController:
 
     def send_planned_action(self, action):
         self.planned_commands.append(dict(action))
-        return self.send_same_action(action)
+        return self.send_policy_action(action)
 
     def read_expert_action(self):
         return dict(self.pose)
@@ -76,6 +83,9 @@ class _FakeController:
 
     def close(self):
         self.calls.append("close")
+
+    def stop_on_fault(self):
+        self.calls.append("stop_on_fault")
 
 
 class _FakeRecorder:
@@ -149,7 +159,6 @@ def _make_client(tmp_path, *, dagger_num_episodes=0, status_indicator=None):
             reset_duration_s=0,
             reset_settle_s=0,
             task="pick the cube",
-            dagger_require_safe_firmware=False,
             dagger_num_episodes=dagger_num_episodes,
         ),
         dagger_controller=controller,
@@ -194,9 +203,10 @@ def test_dagger_inherits_paper_rtc_splice_default(tmp_path):
 def test_dagger_prompt_cleans_up_on_control_failure_without_keyboard_input(tmp_path, monkeypatch):
     client, controller, recorder = _make_client(tmp_path)
     client.config.dagger_input_device = "prompt"
-    _assert_entrypoint_cleans_up_while_input_blocks(client, dagger_module, monkeypatch)
-    assert "abort" in controller.calls
-    assert "close" in controller.calls
+    _assert_entrypoint_cleans_up_while_input_blocks(client, dagger_entry, monkeypatch)
+    assert controller.calls.count("stop_on_fault") == 1
+    assert "abort" not in controller.calls
+    assert "close" not in controller.calls
     assert ("close", False) in recorder.calls
 
 
@@ -215,7 +225,7 @@ def test_dagger_handled_dispatch_failure_preserves_manual_reset_recovery(tmp_pat
     assert client.start_rollout()
     source = encode_rollout_observation_id(client.rollout_generation, 0)
     assert client._handle_action_chunk(_chunk(source, [1.0]))
-    monkeypatch.setattr(controller, "send_same_action", fail)
+    monkeypatch.setattr(controller, "send_policy_action", fail)
     monkeypatch.setattr(client, "_set_fault", observe_fault)
     monkeypatch.setattr(client, "_reset_robot_pose", lambda: True)
     client.start_barrier = threading.Barrier(1)
@@ -239,7 +249,7 @@ def test_dagger_handled_dispatch_failure_preserves_manual_reset_recovery(tmp_pat
 
 def test_rejected_absolute_handover_remains_paused_without_recording(tmp_path, monkeypatch, caplog):
     client, controller, recorder = _make_client(tmp_path)
-    assert client.config.dagger_handover_gripper_tolerance == 0.001
+    assert client.config.intervention is None  # The test injects its own controller for the mock robot.
     assert client.start_rollout()
     assert client.pause_autonomy()
 
@@ -265,7 +275,7 @@ def test_failed_handover_restore_still_enters_fault(tmp_path, monkeypatch):
     assert client.pause_autonomy()
 
     def failed_handover():
-        raise PiperDaggerHardwareError("could not restore master alignment")
+        raise PiperHardwareError("could not restore master alignment")
 
     monkeypatch.setattr(controller, "enter_correction", failed_handover)
     assert not client.start_correction()
@@ -467,7 +477,7 @@ def test_cancelled_handover_rollback_failure_enters_fault(tmp_path, monkeypatch)
             client.submit_operator_event("stop")
 
         def fail_rollback():
-            raise PiperDaggerHardwareError("cancel rollback failed")
+            raise PiperHardwareError("cancel rollback failed")
 
         monkeypatch.setattr(controller, "enter_correction", stop_during_handover)
         monkeypatch.setattr(controller, "abort_to_paused", fail_rollback)

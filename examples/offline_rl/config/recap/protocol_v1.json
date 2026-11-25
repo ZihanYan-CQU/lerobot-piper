@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "protocol_id": "piper_recap_rlinf_v1",
+  "reference_commit": "cce237cbe8ae6f2887766056998369e1694bbbfd",
+  "reward": {
+    "step": -1.0,
+    "success_terminal": 0.0,
+    "failure_terminal": -300.0,
+    "gamma": 1.0,
+    "terminal_replaces_step": true,
+    "time_unit": "recorded_frame"
+  },
+  "value": {
+    "backbone": "siglip2_so400m_gemma3_270m",
+    "critic_expert": "gemma_1m",
+    "num_bins": 201,
+    "v_min": -1.0,
+    "v_max": 0.0,
+    "raw_return_max": 0.0,
+    "scale_source": "abs_training_snapshot_return_min",
+    "target_projection": "two_neighbor_atoms",
+    "out_of_support": "clip_and_report",
+    "include_state": false
+  },
+  "advantage": {
+    "lookahead": 10,
+    "discount_next_value": true,
+    "positive_fraction": 0.3,
+    "threshold_scope": "training_mixture",
+    "percentile_method": "linear",
+    "threshold_comparison": "greater_equal",
+    "force_intervention_positive": false,
+    "force_demo_positive": true
+  },
+  "policy": {
+    "backend": "rlinf",
+    "use_rlt": false,
+    "positive_only_conditional": true,
+    "unconditional_probability": 0.1,
+    "positive_prompt_suffix": "\nAdvantage: positive",
+    "inference_condition": "positive",
+    "guidance_scale": 1.0
+  },
+  "data": {
+    "metadata_schema_version": 2,
+    "source_sampling": "latest_dispatched_command_at_observation_completion",
+    "task_boundary": "reviewed_inclusive_frame_range",
+    "manual_home": "part_of_task",
+    "pause_frames": "keep_value_and_returns_mask_policy",
+    "gap_policy": "invalidate_transition_windows_keep_recorded_frame_returns",
+    "max_gap_factor": 2.0,
+    "action_window": "same_episode_segment_generation_and_valid_actions",
+    "threshold_population": "valid_policy_anchors_in_training_split",
+    "mixed_tasks": "reject",
+    "split_unit": "episode",
+    "source_read_only": true,
+    "source_semantics_ack_required": true
+  }
+}

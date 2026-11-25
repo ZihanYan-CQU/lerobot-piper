@@ -17,9 +17,10 @@ import pytest
 import torch
 
 import lerobot.async_inference.shared.rtc_trained as trained_module
-from lerobot.async_inference.client.robot_client_deployment import (
+from lerobot.async_inference.client.configs.deployment import RobotClientDeploymentConfig
+from lerobot.async_inference.client.runtime.deployment import (
     RobotClientDeployment,
-    RobotClientDeploymentConfig,
+    RolloutState,
     _InterpolatedClient,
     _RTCClient,
 )
@@ -540,8 +541,35 @@ def test_trained_repeated_rejections_stop_client_and_release_request(make_client
             assert client._handle_snapshot_retry(retry)
             assert client.running
     assert not client.running
+    assert client.rollout_state is RolloutState.FAULT
     assert client._inflight_request_id is None
     assert not client._trained_runtime._requests
+
+
+def test_incompatible_action_chunk_uses_terminal_fault_path(make_client):
+    client = make_client()
+    request = _capture_request(client)
+    with pytest.raises(ValueError, match="chunk mode"):
+        client._handle_action_chunk(_chunk(request, mode="guided"))
+    assert client.rollout_state is RolloutState.FAULT
+    assert not client.running
+
+
+def test_remote_inference_worker_failure_uses_terminal_fault_path(make_client, monkeypatch):
+    class RemoteFailure(grpc.RpcError):
+        def code(self):
+            return grpc.StatusCode.INTERNAL
+
+    def failed_poll(*args, **kwargs):
+        raise RemoteFailure("inference worker stopped")
+
+    client = make_client()
+    monkeypatch.setattr(client.stub, "GetActions", failed_poll)
+    client.start_barrier = threading.Barrier(1)
+    client.receive_actions()
+    assert client.rollout_state is RolloutState.FAULT
+    assert "inference worker stopped" in client.worker_error
+    assert not client.running
 
 
 @pytest.mark.parametrize("mode", ["guided", "trained"])

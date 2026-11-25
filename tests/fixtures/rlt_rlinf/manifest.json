@@ -1,0 +1,45 @@
+{
+  "revision": "061c4cce80bbab998ef90585475d3f51290a2dfa",
+  "files": {
+    "async_runner.py.txt": {
+      "path": "rlinf/runners/async_embodied_runner.py",
+      "sha256": "9b10c629e9094409b6a92d9cf02469bef885d3a9e4d0a972960ad395998a09ef"
+    },
+    "async_sac_worker.py.txt": {
+      "path": "rlinf/workers/actor/async_fsdp_sac_policy_worker.py",
+      "sha256": "dd38b693d25938c238c98a16f1b202b793591cc9cd081a3ef99d78a66716e807"
+    },
+    "rlt_token_transformer.py.txt": {
+      "path": "rlinf/models/embodiment/modules/rlt_token_transformer.py",
+      "sha256": "d72364f58436af345164d9bb574d7f7edf054e5c9d1e94d367ae075b53779332"
+    },
+    "modules_utils.py.txt": {
+      "path": "rlinf/models/embodiment/modules/utils.py",
+      "sha256": "35dcde32bd1c011a95cdfcaabf87a5dc9fb1bf4983d6e8941c85caa36ed459a8"
+    },
+    "q_head.py.txt": {
+      "path": "rlinf/models/embodiment/modules/q_head.py",
+      "sha256": "b213e8fa33664e1d2721819983e577d43c2eaf206f760fcd9b2c26d7a6f98929"
+    },
+    "mlp_policy.py.txt": {
+      "path": "rlinf/models/embodiment/mlp_policy/mlp_policy.py",
+      "sha256": "2d94f7cd9672a0065ced802d77e3fc61c1b87cf45b1fbd278f79baa370fef016"
+    },
+    "rlt_mlp_policy.py.txt": {
+      "path": "rlinf/models/embodiment/mlp_policy/rlt_mlp_policy.py",
+      "sha256": "052860f9e9b0ae640adeb921ab82a2e63ae7d6deaf568d14e091897d5e45e29e"
+    },
+    "rlt_loss.py.txt": {
+      "path": "rlinf/workers/actor/fsdp_rlt_ac_policy_worker.py",
+      "sha256": "22fd926fc0b248556f3c68ea49a2535d27e986b4120ffba88a2b23fadcde45a9"
+    },
+    "sac_worker.py.txt": {
+      "path": "rlinf/workers/actor/fsdp_sac_policy_worker.py",
+      "sha256": "5c7a0eaafff400eb3ad5204cfdcd689a18fe83da1aee6907a02ead1a73bb5b1e"
+    },
+    "transition.py.txt": {
+      "path": "rlinf/algorithms/rlt/transition.py",
+      "sha256": "7ed3a471cc9cf211232e9f5d0f08d0b82826716ada067d9ff0155c58a005ee72"
+    }
+  }
+}

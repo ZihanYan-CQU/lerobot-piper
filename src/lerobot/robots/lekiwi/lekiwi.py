@@ -48,6 +48,7 @@ class LeKiwi(Robot):
 
     config_class = LeKiwiConfig
     name = "lekiwi"
+    gripper_action_keys = ("arm_gripper.pos",)
 
     def __init__(self, config: LeKiwiConfig):
         super().__init__(config)

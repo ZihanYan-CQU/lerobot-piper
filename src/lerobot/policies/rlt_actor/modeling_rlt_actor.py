@@ -4,21 +4,13 @@ from collections import deque
 from collections.abc import Mapping
 
 import torch
-from torch import Tensor, nn
+from torch import Tensor
 
 from lerobot.policies.pretrained import PreTrainedPolicy
 from lerobot.utils.constants import OBS_STATE
 
 from .configuration_rlt_actor import OBS_REFERENCE, OBS_RLT, OBS_RTC_MASK, OBS_RTC_PREFIX, RLTActorConfig
-
-
-def mlp(input_dim: int, hidden_dims: tuple[int, ...], output_dim: int) -> nn.Sequential:
-    layers = []
-    for width in hidden_dims:
-        layers.extend([nn.Linear(input_dim, width), nn.LayerNorm(width), nn.SiLU()])
-        input_dim = width
-    layers.append(nn.Linear(input_dim, output_dim))
-    return nn.Sequential(*layers)
+from .networks import actor_mlp
 
 
 def validate_observation(
@@ -76,7 +68,7 @@ class RLTActorPolicy(PreTrainedPolicy):
 
     def __init__(self, config: RLTActorConfig, **kwargs):
         super().__init__(config)
-        self.actor = mlp(
+        self.actor = actor_mlp(
             config.z_dim
             + config.proprio_dim
             + config.execution_horizon * config.action_dim
@@ -86,6 +78,17 @@ class RLTActorPolicy(PreTrainedPolicy):
         )
         self._action_queue = deque()
         self._rollout_version = -1
+
+    @classmethod
+    def _load_as_safetensor(cls, model, model_file, map_location, strict):
+        # Partial loading would silently accept the legacy LayerNorm/SiLU actor.
+        try:
+            return super()._load_as_safetensor(model, model_file, map_location, strict=True)
+        except RuntimeError as exc:
+            raise ValueError(
+                "RLT actor weights must match the RLinf tanh architecture exactly; "
+                "legacy LayerNorm/SiLU actors must be retrained from compatible replay."
+            ) from exc
 
     def get_optim_params(self):
         return self.actor.parameters()
@@ -132,7 +135,12 @@ class RLTActorPolicy(PreTrainedPolicy):
         self._rollout_version = version
 
     def forward(
-        self, batch: dict[str, Tensor], *, deterministic: bool = False, reference_dropout_prob: float = 0.0
+        self,
+        batch: dict[str, Tensor],
+        *,
+        deterministic: bool = False,
+        reference_dropout_prob: float = 0.0,
+        generator: torch.Generator | None = None,
     ) -> Tensor:
         validate_observation(batch, self.config, batched=True)
         if not 0 <= reference_dropout_prob <= 1:
@@ -141,7 +149,10 @@ class RLTActorPolicy(PreTrainedPolicy):
         reference = batch[OBS_REFERENCE][:, : self.config.execution_horizon].flatten(1).detach()
         reference = reference.to(parameter)
         if reference_dropout_prob:
-            keep = torch.rand(reference.shape[0], 1, device=reference.device) >= reference_dropout_prob
+            keep = (
+                torch.rand(reference.shape[0], 1, device=reference.device, generator=generator)
+                < 1 - reference_dropout_prob
+            )
             reference = reference * keep
         pieces = [reference, batch[OBS_RLT].detach().to(parameter), batch[OBS_STATE].detach().to(parameter)]
         if self.config.rtc_prefix_steps:
@@ -154,7 +165,11 @@ class RLTActorPolicy(PreTrainedPolicy):
         inputs = torch.cat(pieces, dim=-1)
         mean = self.actor(inputs)
         if not deterministic and self.config.exploration_std:
-            mean = mean + torch.randn_like(mean) * self.config.exploration_std
+            mean = (
+                mean
+                + torch.randn(mean.shape, device=mean.device, dtype=mean.dtype, generator=generator)
+                * self.config.exploration_std
+            )
         actions = mean.tanh().reshape(-1, self.config.execution_horizon, self.config.action_dim)
         if self.config.rtc_prefix_steps:
             actions = torch.where(

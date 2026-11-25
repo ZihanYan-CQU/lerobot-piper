@@ -33,7 +33,17 @@ class _Pending:
 class RLTOverlapPlanner:
     """One inference worker owns this object; generation admission is owned by transport."""
 
-    def __init__(self, features, replay, *, session: str, actor=None, journal_dir=None, policy_version=0):
+    def __init__(
+        self,
+        features,
+        replay,
+        *,
+        session: str,
+        actor=None,
+        journal_dir=None,
+        policy_version=0,
+        episode_id_offset=0,
+    ):
         self.features, self.replay, self.actor = features, replay, actor
         self.config = features.config
         if not self.config.rtc_prefix_steps:
@@ -45,6 +55,9 @@ class RLTOverlapPlanner:
         if not session or type(policy_version) is not int or policy_version < 0:
             raise ValueError("RTC requires a session and nonnegative policy version")
         self.session, self.policy_version = session, policy_version
+        if type(episode_id_offset) is not int or episode_id_offset < 0:
+            raise ValueError("episode_id_offset must be a nonnegative integer")
+        self.episode_id_offset = episode_id_offset
         self.journal_dir = Path(journal_dir) if journal_dir is not None else None
         self.pending = None
         self.generation = -1
@@ -168,7 +181,7 @@ class RLTOverlapPlanner:
                 collector.begin(
                     previous.state,
                     planned_action=previous.planned_action,
-                    episode_id=request.generation,
+                    episode_id=self.episode_id_offset + request.generation,
                     start_step=previous.plan.start_step,
                     policy_version=previous.plan.policy_version,
                 )

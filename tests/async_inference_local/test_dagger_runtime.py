@@ -49,6 +49,13 @@ class Robot:
         self.events.append("follower:stop")
         self.closed.set()
 
+    def stop_on_fault(self):
+        self.bus.piper.electronic_emergency_stop()
+        self._is_connected = False
+
+    def read_joint_positions(self):
+        return self.bus.read_action_positions(self.bus.read_follower())
+
     def get_observation(self):
         assert not self.closed.is_set()
         return dict(self.pose)

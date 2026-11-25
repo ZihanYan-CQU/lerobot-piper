@@ -77,9 +77,9 @@ corresponding local tokenizer directory on that machine.
 
 ### Optional RLinf network backend
 
-For this fork's day-to-day commands, see the [RLT workflow guide](../workflows/rlt/README.md).
-[Architecture](../architecture/rlt.md) and [checkpoint/runtime troubleshooting](../troubleshooting/rlt.md)
-are maintained separately; the complete tutorial below remains the reference for examples and API details.
+For this fork's day-to-day commands, see the [RLT workflow guide](../advanced/rlt.md#workflow).
+[Architecture](../development/architecture.md#rlt) and [checkpoint/runtime troubleshooting](../advanced/rlt.md#problems)
+cover this fork's integration; the complete tutorial below remains the reference for examples and API details.
 
 Set `policy.backend=rlinf` to use the native PyTorch Gemma/SigLIP network
 vendored from RLinf revision `061c4cce80bbab998ef90585475d3f51290a2dfa`.
@@ -355,9 +355,11 @@ The total loss is `rlt_loss + rlt_alpha * vla_loss`. The RLT objective consumes
 detached VLM features, so only the action objective trains VLM LoRA and the
 action expert. The whole RLT module is added to PEFT `modules_to_save`, trained
 in full, and checked during adapter reload/merge. Existing action padding and
-trained-RTC loss masking are retained. RLT loss averages valid tokens/channels
-within each sample, then averages samples; `reduction="none"` returns combined
-per-sample losses for weighting. `rlt_use_mask=true` excludes missing cameras
+trained-RTC loss masking are retained as optional local extensions. The default
+`joint` objective includes all padded model action channels, as upstream SFT does.
+RLT loss divides by the total valid token/channel count across the batch;
+`reduction="none"` returns sample contributions to that global mean.
+`rlt_use_mask=true` excludes missing cameras
 and token padding from RLT reconstruction.
 Joint training with `rlt_use_mask=false` uses an additional observation-only
 prefix pass: otherwise fully masked padding-query features could depend on
@@ -435,18 +437,26 @@ the actor minimizes `-q_weight * Q1 + bc_weight * BC`; twin target critics use
 their minimum Q. Normal steps use the VLA reference as the BC target; human
 intervention steps use the recorded executed command. Reference dropout is
 applied only to the actor input. There is no entropy-temperature optimizer.
+Interventions replace the actor's reference input as well as its BC target.
+The next action used by the TD target is a stochastic sample from the live actor.
+Defaults follow the pinned real-world AC recipe: three 256-wide tanh actor
+layers, twin LayerNorm+tanh critics, gamma 0.96, tau 0.005, actor/critic Adam
+lr 3e-4, clip 10, Q/BC weights 0.1/5, reference dropout 0.5, fixed std 0.002,
+and one actor update every four critic updates, starting at update zero.
 
-The actor outputs **10 policy steps** by default. Its tanh actions and replay
-actions use the saved Stage 1 normalized action coordinates. The actor observes
-the first 10 reference rows, the RL token and normalized proprioception. The
+The actor outputs **10 policy steps** by default. The default `rlinf_env`
+contract uses raw proprioception and postprocessed environment actions,
+matching RLinf's real-world feature adapter. The explicit `vla_normalized`
+extension retains the old Stage 1-normalized coordinates. The actor observes
+the first 10 reference rows, the RL token and proprioception. The
 critics observe the token, proprioception and a complete K-step action; realized
 duration is not an input to Q. The feature dictionary uses these LeRobot names:
 
 | Field | Unbatched shape | Meaning |
 | --- | --- | --- |
 | `observation.rlt` | `(z_dim,)` | Frozen Stage 1 `z_rl` |
-| `observation.state` | `(proprio_dim,)` | Stage 1-normalized state |
-| `observation.reference_chunk` | `(reference_horizon, action_dim)` | Normalized VLA reference |
+| `observation.state` | `(proprio_dim,)` | Raw state in `rlinf_env`; normalized in the legacy contract |
+| `observation.reference_chunk` | `(reference_horizon, action_dim)` | VLA reference in the declared action coordinates |
 
 **Execution windows.** `FixedWindowRollout` commits one window and accepts no
 mid-window reference replacement. After the window, one new observation supplies
@@ -459,7 +469,7 @@ the Stage 1 weights can retain their trained-RTC training configuration.
 Replay stores **controller-reported sent commands**, including smoothing,
 clipping or human takeover, rather than an unexecuted predicted suffix. A command
 is not a measurement of the reached joint position. Absolute commands are mapped
-back to normalized coordinates with the window's original relative-action anchor.
+into the declared coordinates; the legacy normalized mode uses the window's original relative-action anchor.
 There is no second normalization of `z_rl` or proprioception on the learner.
 
 Each transition carries per-policy-step rewards. For `n` executed steps, the
@@ -578,19 +588,20 @@ remain zero padded.
 
 Legacy v1 replay containing only complete windows upgrades automatically. Old
 partial windows lack their unexecuted plan and must be recollected. The earlier
-critics/optimizer checkpoints cannot resume this corrected critic layout; retain
-the actor through an explicit warm start with compatible replay:
+SiLU actor and critics/optimizer checkpoints cannot resume the aligned tanh
+networks. Retrain from compatible replay without loading the old actor:
 
 ```bash
 python examples/tutorial/pi05/train_rlt_stage2.py \
     --replay outputs/new_rlt_replay.pt \
-    --actor-checkpoint outputs/old_rlt_checkpoint/actor \
     --output-dir outputs/rlt_corrected_0001 --device cuda --steps 1000
 ```
 
-This starts fresh critics/optimizers and preserves the saved actor dimensions
-and exploration settings. Corrected v2 checkpoints resume normally using
-`--resume`.
+This starts fresh actor/critics/optimizers. The CLI keeps the coordinate contract
+of old replay (`vla_normalized` when absent); it cannot reinterpret it as
+`rlinf_env`. New complete checkpoints are v3 and include persistent gradients
+to reproduce the pinned worker's model-wide clipping order. They resume using
+`--resume`; replay remains v2.
 Actor checkpoint loading is strict: missing or foreign tensors abort resume
 before optimizer restoration. Replay stores latent features and actions, not
 camera images. `algorithm.get_weights()`
@@ -598,9 +609,9 @@ returns an actor-only payload with feature identity and learner version. The
 single rollout owner calls `rollout.load_actor_weights(algorithm.get_weights())`
 between windows; this checks the complete snapshot before replacing parameters,
 rejects stale versions and records the loaded version in replay. Calls made
-during a window are rejected. This implementation does not
-add a distributed actor-weight/reward RPC service or an automatic online learner
-to the ordinary RTC server.
+during a window are rejected. `RLTOnlineLearner` supplies completed-episode
+warmup, training cycles and a snapshot mailbox. The RLT deployment server can
+enable it explicitly; ordinary RTC does not start learning automatically.
 
 Validation uses real miniature PI05/RLT networks, actual `RLTrainer` updates,
 per-step rewards/masks, relative-action round trips, cancellation/reset fencing,
@@ -614,8 +625,8 @@ layout, and sharded Stage 2 training is not validated.
 This opt-in mode uses the existing `policy_server_deployment` and
 `robot_client_deployment` entrypoints. Ordinary deployment and its JSON settings
 keep their current behavior when `rlt.enabled=false` (the default). DAgger,
-ReCAP, trained RTC and distributed online learner/weight broadcasts are not
-part of this mode. Training remains the replay CLI described below.
+ReCAP, trained RTC and distributed worker broadcasts are not part of this mode.
+Training can use the replay CLI or the opt-in local online learner below.
 
 **Execution contract.** Each nonterminal replay window still contains **10 policy
 actions**, independently of motor interpolation. With `rlt.prefix_steps=3`, the
@@ -722,7 +733,31 @@ python examples/tutorial/pi05/train_rlt_stage2.py \
   --output-dir outputs/rlt_rtc_0002 --device cuda --steps 1000 --batch-size 256
 ```
 
-Load the resulting `outputs/rlt_rtc_0002/actor` on the next deployment run and
+For online collection and training, add `--rlt.online.enabled=true`,
+`--rlt.online.learner_device=cpu` and a `--rlt.online.checkpoint_dir` to the server.
+The default `rlinf_async` schedule repeats eight-update training cycles once
+two complete episodes are available (batch 256, recent 200 complete episodes),
+without requiring new episode completions. Each cycle retains its eligible
+trajectories while collection continues. By default, every cycle publishes
+weights and waits for the inference owner to install them between inference
+calls; idle inference workers also receive updates. In-flight actions and
+receipts retain their original policy version.
+
+`weight_sync_interval` defaults to 1 cycle and `max_cycles` to 8000 total
+cycles. At that limit, learning stops while inference remains available.
+`--rlt.online.schedule=episode` explicitly selects the local episode-triggered
+alternative. With no initial actor, warmup still uses the frozen VLA.
+Clean shutdown finishes the current cycle, releases synchronization waits and
+saves `CHECKPOINT_DIR/SESSION_UUID/final`.
+`--rlt.online.resume_checkpoint=.../final` restores replay, scheduling and the
+completed-cycle count; explicitly supplied schedule, sync interval and total
+cycle limit override saved values. Older online checkpoints without a schedule
+use `rlinf_async`; missing cycle counts are inferred from optimizer steps.
+The update/sync ordering follows RLinf's real-world async loop using local
+threads. The keyboard policy-switch collection route, distributed runtime and
+RTC continuation semantics remain outside this scheduling alignment.
+
+For offline training, load `outputs/rlt_rtc_0002/actor` on the next deployment run and
 set `rlt.actor_version` to identify its learner version in new replay. The new
 RTC actor has additional inputs and its replay includes a distinct
 `rtc_prefix_steps` specification. Stage 2 replay/full optimizer checkpoints
@@ -754,7 +789,7 @@ server uses the same baseline, synchronize the following paths together:
 | `examples/tutorial/pi05/export_rlt.py`, `tests/policies/pi0_pi05/test_pi05_rlt.py` | RLT encoder export and Stage 1 lifecycle validation |
 | `src/lerobot/policies/rlt_actor/`, `src/lerobot/policies/__init__.py`, `src/lerobot/rl/algorithms/rlt_ac/`, `src/lerobot/rl/algorithms/{__init__,factory}.py`, `src/lerobot/rl/rlt/` | Stage 2 actor registration, Q/BC learner, frozen-feature adapter and fixed-window replay |
 | `examples/tutorial/pi05/train_rlt_stage2.py`, `tests/rl/test_rlt_*.py`, `tests/policies/pi0_pi05/test_pi05_rlt_stage2.py` | Latent replay training/resume entrypoint and Stage 2 validation |
-| `src/lerobot/async_inference/{server/policy_server_deployment,client/robot_client_deployment,server/rlt_runtime,client/rlt_runtime,shared/rlt_config,shared/rlt_remote}.py`, `src/lerobot/rl/rlt/rtc.py` | Stage 3 opt-in RLT remote overlap, committed-prefix state and actual-command receipts |
+| `src/lerobot/async_inference/{server/policy_server_deployment,client/robot_client_deployment,server/rlt_runtime,client/runtime/rlt,shared/rlt_config,shared/rlt_remote}.py`, `src/lerobot/rl/rlt/rtc.py` | Stage 3 opt-in RLT remote overlap, committed-prefix state and actual-command receipts |
 | `src/lerobot/async_inference_local/control/{robot_io,dagger_io}.py`, `tests/async_inference_local/test_robot_io.py` | Check cancellation and command expiry after waiting for motor I/O |
 | `pyproject.toml` | Include the vendored license and provenance in built packages |
 | `tests/policies/pi0_pi05/test_pi05_peft.py`, `tests/policies/pi0_pi05/test_pi05_rlinf.py`, `tests/policies/pi0_pi05/test_pi05_tokenizer.py`, `docs/source/pi05.mdx` | Regression tests and usage documentation |

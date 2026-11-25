@@ -206,3 +206,7 @@ class Teleoperator(abc.ABC):
     def disconnect(self) -> None:
         """Disconnect from the teleoperator and perform any necessary cleanup."""
         pass
+
+    def stop_on_fault(self) -> None:
+        """Release the teleoperator after a fault using its safe shutdown path."""
+        self.disconnect()

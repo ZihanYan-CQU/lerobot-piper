@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from lerobot.async_inference.client.rlt_runtime import RLTOverlapExecutor
+from lerobot.async_inference.client.runtime.rlt import RLTOverlapExecutor
 from lerobot.async_inference.shared.rlt_remote import RLTReceipt, RLTRequest, RLTStepReceipt
 from lerobot.policies.rlt_actor import RLTActorPolicy
 from lerobot.policies.rlt_actor.configuration_rlt_actor import OBS_REFERENCE, OBS_RTC_MASK, OBS_RTC_PREFIX

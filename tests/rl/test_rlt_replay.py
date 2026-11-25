@@ -14,6 +14,7 @@ from lerobot.utils.constants import OBS_STATE
 def config(**overrides):
     values = {
         "feature_model_id": "tiny-stage1-and-processors-v1",
+        "io_contract": "vla_normalized",
         "z_dim": 4,
         "proprio_dim": 3,
         "action_dim": 2,
@@ -62,7 +63,20 @@ def transition(cfg=None, *, steps=None, terminated=False, truncated=False, value
 
 
 def test_default_execution_window_is_ten_policy_steps():
-    assert RLTActorConfig(feature_model_id="version", device="cpu").execution_horizon == 10
+    cfg = RLTActorConfig(feature_model_id="version", device="cpu")
+    assert cfg.execution_horizon == 10 and cfg.reference_horizon == 20
+    assert cfg.hidden_dims == (256, 256, 256) and cfg.io_contract == "rlinf_env"
+
+
+def test_replay_rejects_mixed_environment_and_legacy_normalized_coordinates(tmp_path):
+    from dataclasses import replace
+
+    legacy = config()
+    replay = FixedWindowReplayBuffer(legacy, capacity=4)
+    replay.add(transition(legacy))
+    replay.save(tmp_path / "old.pt")
+    with pytest.raises(ValueError, match="Replay schema"):
+        FixedWindowReplayBuffer.load(tmp_path / "old.pt", replace(legacy, io_contract="rlinf_env"))
 
 
 @pytest.mark.parametrize(

@@ -23,6 +23,7 @@ from tests.policies.pi0_pi05.test_pi05_rlt import rlt_config
 def actor_config(device="cpu"):
     return RLTActorConfig(
         feature_model_id="tiny-saved-stage1-processors-v1",
+        io_contract="vla_normalized",
         z_dim=16,
         proprio_dim=3,
         action_dim=3,
@@ -49,6 +50,27 @@ def raw_batch(value=0.0):
     batch.pop(ACTION)
     batch[OBS_STATE] = batch[OBS_STATE] + value
     return batch
+
+
+def test_rlinf_env_features_use_raw_proprio_and_postprocessed_reference(tiny_networks, monkeypatch):
+    from dataclasses import replace
+
+    features = adapter()
+    features.config = replace(features.config, io_contract="rlinf_env")
+    raw = raw_batch(0.3)
+    predicted = torch.full((1, 4, 3), 0.25)
+    monkeypatch.setattr(
+        features.policy,
+        "predict_action_chunk_with_rlt_features",
+        lambda batch, **kwargs: (predicted, torch.ones(1, 16)),
+    )
+    state = features.encode(raw)
+    torch.testing.assert_close(state[OBS_STATE], raw[OBS_STATE][0])
+    expected = features.postprocessor(predicted)[0]
+    torch.testing.assert_close(state[OBS_REFERENCE], expected)
+    torch.testing.assert_close(features.executable_actions(expected[:2]), expected[:2])
+    sent = torch.tensor([0.2, -0.1, 0.4])
+    torch.testing.assert_close(features.normalize_executed(sent), sent)
 
 
 def test_shared_prefix_has_same_features_and_fixed_noise_actions(tiny_networks, monkeypatch):

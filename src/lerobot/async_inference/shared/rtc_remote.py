@@ -128,26 +128,6 @@ def estimate_rtc_delay(
     return 0
 
 
-def clamp_trained_rtc_delay(*, conditioned_delay: int, available_steps: int, training_max_delay: int) -> int:
-    """Clamp a trained prefix to both checkpoint and reconstructed-schedule support."""
-
-    return min(conditioned_delay, available_steps, training_max_delay)
-
-
-def trained_rtc_chunk_can_merge(
-    *,
-    conditioned_delay: int,
-    measured_delay: int,
-    training_max_delay: int,
-    has_previous_actions: bool,
-) -> bool:
-    """Return whether elapsed inference still fits a trained RTC hard prefix."""
-
-    if not has_previous_actions:
-        return True
-    return measured_delay <= training_max_delay and measured_delay <= conditioned_delay
-
-
 @dataclass(frozen=True)
 class RTCActionRef:
     """Reference to one unchanged action row cached on the policy server."""

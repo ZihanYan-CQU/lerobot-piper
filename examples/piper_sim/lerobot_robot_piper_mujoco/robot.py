@@ -45,6 +45,7 @@ class VirtualCamera:
 class PiperMujoco(Robot):
     config_class = PiperMujocoConfig
     name = "piper_mujoco"
+    gripper_action_keys = ("gripper.pos",)
 
     def __init__(self, config: PiperMujocoConfig):
         # No hardware calibration files are needed or written by a virtual robot.

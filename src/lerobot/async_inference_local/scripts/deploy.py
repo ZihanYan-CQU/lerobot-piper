@@ -14,8 +14,8 @@ import draccus
 
 from lerobot.cameras.opencv import OpenCVCameraConfig  # noqa: F401
 from lerobot.robots import make_robot_from_config
-from lerobot.robots.piper_follower import PIPERFollowerConfig  # noqa: F401
-from lerobot.utils.import_utils import _pyrealsense2_available
+from lerobot.robots.utils import register_builtin_robot_configs
+from lerobot.utils.import_utils import _pyrealsense2_available, register_third_party_plugins
 
 if _pyrealsense2_available:
     from lerobot.cameras.realsense import RealSenseCameraConfig  # noqa: F401
@@ -113,6 +113,8 @@ def main() -> None:
     """Parse the standalone deployment CLI and configure console logging."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(threadName)s: %(message)s")
     logging.getLogger("can").setLevel(logging.WARNING)
+    register_builtin_robot_configs()
+    register_third_party_plugins()
     config = draccus.parse(LocalDeploymentConfig)
     try:
         run(config)

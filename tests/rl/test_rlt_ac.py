@@ -183,6 +183,21 @@ def test_checkpoint_rejects_incomplete_or_foreign_actor_weights(tmp_path, proble
         load_checkpoint(saved)
 
 
+def test_legacy_silu_actor_cannot_be_silently_loaded_with_strict_false(tmp_path):
+    cfg = config()
+    actor = RLTActorPolicy(cfg)
+    actor.save_pretrained(tmp_path)
+    sizes = [cfg.z_dim + cfg.proprio_dim + cfg.execution_horizon * cfg.action_dim, *cfg.hidden_dims]
+    layers = []
+    for before, after in zip(sizes[:-1], sizes[1:], strict=True):
+        layers.extend([torch.nn.Linear(before, after), torch.nn.LayerNorm(after), torch.nn.SiLU()])
+    layers.append(torch.nn.Linear(sizes[-1], cfg.execution_horizon * cfg.action_dim))
+    legacy = {f"actor.{key}": value for key, value in torch.nn.Sequential(*layers).state_dict().items()}
+    save_file(legacy, tmp_path / "model.safetensors")
+    with pytest.raises(ValueError, match="legacy LayerNorm/SiLU"):
+        RLTActorPolicy.from_pretrained(tmp_path, strict=False)
+
+
 def test_critic_ignores_reference_but_values_the_complete_fixed_action_plan():
     algorithm = learner()
     prepared = algorithm._prepare_batch(batch(algorithm))

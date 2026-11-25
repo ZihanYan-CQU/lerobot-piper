@@ -1,0 +1,21 @@
+{
+  "robot": {
+    "type": "mujoco_panda"
+  },
+  "intervention": {
+    "type": "teleoperator",
+    "teleop": {
+      "type": "scripted_panda"
+    },
+    "alignment_tolerance": {
+      "joint1.pos": 0.19,
+      "joint2.pos": 0.19,
+      "joint3.pos": 0.19,
+      "joint4.pos": 0.19,
+      "joint5.pos": 0.19,
+      "joint6.pos": 0.19,
+      "joint7.pos": 0.19,
+      "gripper.pos": 0.045
+    }
+  }
+}

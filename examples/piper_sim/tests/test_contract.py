@@ -29,10 +29,13 @@ def test_discovery_does_not_import_hardware_or_mujoco():
 import sys
 from lerobot.utils.import_utils import register_third_party_plugins
 from lerobot.robots.config import RobotConfig
+from lerobot.teleoperators.config import TeleoperatorConfig
 from lerobot.envs.configs import EnvConfig
 register_third_party_plugins()
 assert 'piper_mujoco' in RobotConfig.get_known_choices()
 assert 'piper_mujoco' in EnvConfig.get_known_choices()
+assert 'mujoco_panda' in RobotConfig.get_known_choices()
+assert 'scripted_panda' in TeleoperatorConfig.get_known_choices()
 assert 'pyAgxArm' not in sys.modules
 assert 'mujoco' not in sys.modules
 """

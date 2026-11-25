@@ -11,7 +11,10 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from lerobot.async_inference.client.piper_hil_dagger import PiperControlMode, PiperDaggerController
+from lerobot.async_inference.client.interventions.piper.controller import (
+    PiperControlMode,
+    PiperInterventionController,
+)
 from lerobot.async_inference.client.robot_client_dagger import DAggerPhase
 from lerobot.async_inference.client.robot_client_deployment import RolloutState
 from lerobot.async_inference.server.policy_server_deployment import (
@@ -214,7 +217,7 @@ def test_recorder_failure_immediately_faults_and_discards_correction(tmp_path, m
 
 def test_reset_feedback_uses_new_physical_samples_from_both_can_channels():
     reads = []
-    controller = PiperDaggerController.__new__(PiperDaggerController)
+    controller = PiperInterventionController.__new__(PiperInterventionController)
     controller._lock = threading.RLock()
     controller._closed = False
     controller._mode = PiperControlMode.PAUSED

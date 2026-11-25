@@ -10,6 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
+from lerobot_robot_mujoco.assets import add_prepare_command
 
 from .config import ACTION_KEYS, TASK, PiperMujocoConfig
 from .controllers import (
@@ -393,9 +394,7 @@ def _add_robot_args(parser):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    prepare = sub.add_parser("prepare", help="Copy or download the pinned Menagerie model")
-    prepare.add_argument("--source", type=Path)
-    prepare.add_argument("--destination", type=Path)
+    add_prepare_command(sub, default_robot="piper")
     check = sub.add_parser("doctor", help="Check physics and virtual cameras without CAN")
     _add_robot_args(check)
     check.set_defaults(func=doctor)
@@ -434,7 +433,7 @@ def main():
     if args.command == "prepare":
         from .assets import prepare_assets
 
-        print(prepare_assets(args.destination, args.source))
+        print(prepare_assets(args.destination, args.source, robot=args.robot))
         return
     if (
         getattr(args, "episodes", 1) <= 0

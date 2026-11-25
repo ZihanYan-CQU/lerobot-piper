@@ -33,6 +33,10 @@ def replay_spec(config: RLTActorConfig) -> dict:
     # Keep existing Stage 2 replay/checkpoints loadable, with a distinct RTC spec.
     if config.rtc_prefix_steps:
         spec["rtc_prefix_steps"] = config.rtc_prefix_steps
+    # Missing field in pre-alignment replay means VLA-normalized coordinates.
+    # Do not relabel old observations/actions as raw environment quantities.
+    if config.io_contract != "vla_normalized":
+        spec["io_contract"] = config.io_contract
     return spec
 
 
@@ -257,6 +261,7 @@ class FixedWindowReplayBuffer:
         self._position = 0
         self._rng = torch.Generator(device="cpu").manual_seed(seed)
         self._lock = RLock()
+        self._episode_cache = None
 
     def __len__(self):
         with self._lock:
@@ -271,15 +276,76 @@ class FixedWindowReplayBuffer:
             else:
                 self._data[self._position] = transition
             self._position = (self._position + 1) % self.capacity
+            self._episode_cache = None
 
-    def sample(self, batch_size: int) -> dict:
+    def _complete_episodes(self) -> dict[int, list[WindowTransition]]:
+        """Called under the ring lock; exclude unfinished or partially evicted episodes."""
+        if self._episode_cache is None:
+            rows = self._data
+            if len(rows) == self.capacity:
+                rows = rows[self._position :] + rows[: self._position]
+            episodes = {}
+            for row in rows:
+                episodes.setdefault(row.episode_id, []).append(row)
+            self._episode_cache = {}
+            for episode, windows in episodes.items():
+                expected = 0
+                for index, row in enumerate(windows):
+                    if row.start_step != expected or (
+                        index < len(windows) - 1 and (row.terminated or row.truncated)
+                    ):
+                        break
+                    expected += row.valid_steps
+                else:
+                    if windows[-1].terminated or windows[-1].truncated:
+                        self._episode_cache[episode] = windows
+        return self._episode_cache
+
+    @property
+    def completed_episode_ids(self) -> tuple[int, ...]:
+        with self._lock:
+            return tuple(self._complete_episodes())
+
+    @property
+    def next_episode_id(self) -> int:
+        with self._lock:
+            return max((row.episode_id for row in self._data), default=-1) + 1
+
+    def training_snapshot(self) -> FixedWindowReplayBuffer:
+        """Retain this cycle's complete trajectories while ingestion continues.
+
+        Stored transitions are owned and never mutated by the ring. This view
+        shares their tensors, the sampling RNG and its lock; sampling still
+        returns owned batches. It is for sampling only, not further ingestion.
+        RLinf likewise drains incoming trajectories before each training cycle.
+        """
+        with self._lock:
+            episodes = dict(self._complete_episodes())
+            snapshot = FixedWindowReplayBuffer(self.config, capacity=self.capacity, device=str(self.device))
+            snapshot._data = [row for windows in episodes.values() for row in windows]
+            snapshot._position = len(snapshot._data) % snapshot.capacity
+            snapshot._episode_cache = episodes
+            snapshot._rng = self._rng
+            snapshot._lock = self._lock
+            return snapshot
+
+    def sample(self, batch_size: int, *, recent_complete_episodes: int | None = None) -> dict:
         if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
             raise ValueError("batch_size must be a positive integer")
         with self._lock:
             if not self._data:
                 raise RuntimeError("Cannot sample empty fixed-window replay")
-            indices = torch.randint(len(self._data), (batch_size,), generator=self._rng).tolist()
-            rows = [self._data[i] for i in indices]
+            candidates = self._data
+            if recent_complete_episodes is not None:
+                if type(recent_complete_episodes) is not int or recent_complete_episodes < 1:
+                    raise ValueError("recent_complete_episodes must be a positive integer")
+                episodes = self._complete_episodes()
+                selected = list(episodes)[-recent_complete_episodes:]
+                candidates = [row for episode in selected for row in episodes[episode]]
+                if not candidates:
+                    raise RuntimeError("No complete episodes available for RLinf trajectory replay")
+            indices = torch.randint(len(candidates), (batch_size,), generator=self._rng).tolist()
+            rows = [candidates[i] for i in indices]
 
             def stack(tensors):
                 return torch.stack(tensors).to(self.device)
@@ -352,6 +418,7 @@ class FixedWindowReplayBuffer:
         with self._lock:
             self._data = [row.owned() for row in rows]
             self._position, self._rng = state["position"], rng
+            self._episode_cache = None
 
     def save(self, path: str | Path) -> None:
         path = Path(path)

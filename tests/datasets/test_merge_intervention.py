@@ -171,7 +171,7 @@ def test_intervention_filling_keeps_other_validation(mismatch):
 
 def test_gui_merge_command_handles_intervention(tmp_path):
     pytest.importorskip("tkinter", reason="the dataset picker requires tkinter")
-    from lerobot.yzh.merge_datasets_gui import PROJECT_ROOT, build_merge_command
+    from lerobot.yzh.dataset_tools.merge import PROJECT_ROOT, build_merge_command
 
     sources = make_sources(tmp_path)
     command, output = build_merge_command([ds.root for ds in sources], "test/merged", tmp_path)

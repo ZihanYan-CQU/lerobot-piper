@@ -16,11 +16,10 @@ import torch
 
 import lerobot.async_inference.client.robot_client_dagger as dagger_module
 import lerobot.async_inference.client.robot_client_deployment as deployment_module
+import lerobot.async_inference.client.runtime.deployment as deployment_runtime
+from lerobot.async_inference.client.configs.deployment import RobotClientDeploymentConfig
 from lerobot.async_inference.client.robot_client_dagger import RobotClientDaggerConfig
-from lerobot.async_inference.client.robot_client_deployment import (
-    RobotClientDeploymentConfig,
-    _InterpolatedClient,
-)
+from lerobot.async_inference.client.runtime.deployment import _InterpolatedClient
 from lerobot.async_inference.server.policy_server_dagger import PolicyServerDaggerConfig
 from lerobot.async_inference.server.policy_server_deployment import PolicyServerDeploymentConfig
 from lerobot.async_inference.shared.configs import PolicyServerConfig, RobotClientConfig
@@ -78,7 +77,7 @@ def test_five_identical_observations_refill_without_delay_or_retained_images(tmp
 
 @pytest.mark.parametrize("dagger", [False, True])
 def test_queue_history_is_bounded_and_survives_pause_reset_and_stop(tmp_path, monkeypatch, dagger):
-    monkeypatch.setattr(deployment_module, "_MAX_QUEUE_HISTORY_SAMPLES", 3)
+    monkeypatch.setattr(deployment_runtime, "_MAX_QUEUE_HISTORY_SAMPLES", 3)
     client = make_dagger(tmp_path)[0] if dagger else make_deployment(tmp_path)
     try:
         assert client.start_rollout()

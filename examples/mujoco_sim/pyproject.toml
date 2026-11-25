@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=71"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lerobot_robot_mujoco"
+version = "0.1.0"
+description = "MuJoCo robots and scripted teleoperators for LeRobot remote workflows"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "lerobot[core_scripts,grpcio-dep]>=0.6.0",
+    "mujoco>=3.3.7,<4",
+    "numpy>=2,<2.3",
+    "gymnasium>=1",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8.1.0,<10.0.0"]
+
+[project.scripts]
+mujoco-sim = "lerobot_robot_mujoco.assets:main"
+
+[project.entry-points."lerobot_mujoco.models"]
+panda = "lerobot_robot_mujoco.panda.config_panda:PANDA_MODEL"
+
+[tool.setuptools.packages.find]
+include = ["lerobot_robot_mujoco*"]
+
+[tool.uv]
+python-preference = "only-managed"
+
+[[tool.uv.index]]
+name = "tuna"
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+default = true
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+lerobot = { path = "../..", editable = true }
+torch = [{ index = "pytorch-cu128", marker = "sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cu128", marker = "sys_platform == 'linux'" }]

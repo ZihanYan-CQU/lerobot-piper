@@ -17,14 +17,15 @@
 import threading
 import time
 from dataclasses import replace
+from unittest.mock import Mock
 
 import pytest
 import torch
 
 import lerobot.async_inference.client.robot_client_deployment as deployment_client_module
-from lerobot.async_inference.client.robot_client_deployment import (
+from lerobot.async_inference.client.configs.deployment import RobotClientDeploymentConfig
+from lerobot.async_inference.client.runtime.deployment import (
     RobotClientDeployment,
-    RobotClientDeploymentConfig,
     RolloutState,
     _InterpolatedClient,
 )
@@ -317,7 +318,7 @@ def test_adaptive_trigger_uses_full_rtt_and_keeps_single_flight_pipeline_continu
     client = _make_client(tmp_path, actions_per_chunk=50)
     assert client.start_rollout()
     clock = [100.0]
-    monkeypatch.setattr(deployment_client_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
 
     assert client._trigger_threshold() == 25
     assert client._request_observation_if_ready()
@@ -504,7 +505,7 @@ def test_guided_feedback_uses_monotonic_snapshot_time_and_logs_phases(
     try:
         assert client.start_rollout()
         clock = [100.0]
-        monkeypatch.setattr(deployment_client_module.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(time, "monotonic", lambda: clock[0])
         assert client._request_observation_if_ready()
         request = client._request_mailbox.get_nowait()
         client._mark_request_timing(request.observation_id, "snapshot_at", 100.2)
@@ -823,6 +824,9 @@ def test_request_timeout_must_be_finite_and_positive(tmp_path, timeout):
 @pytest.mark.parametrize("failure_at", ["dispatch", "refill"])
 def test_control_thread_failure_invalidates_rollout_and_signals_shutdown(tmp_path, monkeypatch, failure_at):
     client = _make_client(tmp_path)
+    stop_on_fault = Mock(wraps=client.robot.disconnect)
+    monkeypatch.setattr(client.robot, "stop_on_fault", stop_on_fault)
+    monkeypatch.setattr(client.robot, "disconnect", lambda: pytest.fail("fault took the parking path"))
     assert client.start_rollout()
     assert client._request_observation_if_ready()
     request = client._request_mailbox.get_nowait()
@@ -858,6 +862,40 @@ def test_control_thread_failure_invalidates_rollout_and_signals_shutdown(tmp_pat
         worker.join(timeout=2)
     assert client.rollout_state is RolloutState.STOPPED
     assert not client.robot.is_connected
+    client.stop()
+    stop_on_fault.assert_called_once_with()
+
+
+def test_stop_after_recoverable_reset_failure_uses_normal_disconnect(tmp_path, monkeypatch):
+    client = _make_client(tmp_path)
+    monkeypatch.setattr(client, "_reset_robot_pose", lambda: False)
+    assert not client.reset_rollout()
+    assert client.rollout_state is RolloutState.RESET_FAILED
+    assert client.robot.is_connected
+    monkeypatch.setattr(client.robot, "stop_on_fault", lambda: pytest.fail("unexpected fault stop"))
+    client.stop()
+    assert not client.robot.is_connected
+
+
+def test_fault_stop_error_still_releases_workers_and_never_parks(tmp_path, monkeypatch):
+    client = _make_client(tmp_path)
+    runtime = Mock()
+    collector = Mock()
+    monkeypatch.setattr(client, "_rlt_runtime", runtime)
+    monkeypatch.setattr(client, "_observation_collector", collector)
+    client._fail_worker("control loop", RuntimeError("actuator fault"))
+    fault_stop = Mock(side_effect=OSError("stop command failed"))
+    normal_stop = Mock()
+    monkeypatch.setattr(client.robot, "stop_on_fault", fault_stop)
+    monkeypatch.setattr(client.robot, "disconnect", normal_stop)
+
+    with pytest.raises(OSError, match="stop command failed"):
+        client.stop()
+    client.stop()
+    fault_stop.assert_called_once_with()
+    normal_stop.assert_not_called()
+    collector.join.assert_called_once()
+    runtime.close.assert_called_once_with()
 
 
 def _assert_entrypoint_cleans_up_while_input_blocks(client, module, monkeypatch):

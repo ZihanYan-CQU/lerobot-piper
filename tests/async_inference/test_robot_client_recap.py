@@ -32,7 +32,6 @@ def client(tmp_path, monkeypatch):
         reset_duration_s=0,
         reset_settle_s=0,
         task="pick cube",
-        dagger_require_safe_firmware=False,
         recap_dataset_repo_id="test/client_recap",
         recap_dataset_root=tmp_path / "dataset",
         recap_dataset_video=False,
@@ -216,7 +215,11 @@ def test_recording_fault_stops_policy_and_discards_prefix(client):
     client.rollout_recorder._last_error = OSError("camera timeout")
     assert client.control_loop_action() is None
     assert not client.running
+    assert client.rollout_state is RolloutState.FAULT
     client.stop()
+    assert client.dagger_controller.calls[-1] == "stop_on_fault"
+    assert "abort" not in client.dagger_controller.calls
+    assert not client.robot.is_connected
     assert not _records(client.config.recap_dataset_root)
     assert client.rollout_recorder.saved_episodes == 0
 

@@ -14,7 +14,9 @@
 
 import abc
 import builtins
+from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import draccus
 
@@ -23,6 +25,9 @@ from lerobot.motors import MotorCalibration
 from lerobot.utils.constants import HF_LEROBOT_CALIBRATION, ROBOTS
 
 from .config import RobotConfig
+
+if TYPE_CHECKING:
+    from lerobot.teleoperators import Teleoperator
 
 
 # TODO(aliberts): action/obs typing such as Generic[ObsType, ActType] similar to gym.Env ?
@@ -42,6 +47,8 @@ class Robot(abc.ABC):
     # Set these in ALL subclasses
     config_class: builtins.type[RobotConfig]
     name: str
+    # Absolute position action keys that command a gripper opening, in this driver's units.
+    gripper_action_keys: tuple[str, ...] = ()
 
     def __init__(self, config: RobotConfig):
         self.robot_type = self.name
@@ -190,6 +197,34 @@ class Robot(abc.ABC):
 
         pass
 
+    def read_joint_positions(self) -> dict[str, float]:
+        """Read measured actuator positions keyed and scaled like the corresponding action targets.
+
+        Override joint_positions_from_observation to map recorded feedback names or units.
+        Override this reader when joint feedback needs a separate hardware read.
+        """
+        return self.joint_positions_from_observation(self.get_observation())
+
+    def joint_positions_from_observation(self, observation: RobotObservation) -> dict[str, float]:
+        """Map one captured observation to measured positions in action coordinates, without new I/O."""
+        return {key: float(observation[key]) for key in self.action_features}
+
+    def get_episode_reset(self, teleop: "Teleoperator | None") -> Callable[[], None] | None:
+        """Provide an optional hardware reset for recording with the given teleoperator.
+
+        Selection happens during setup. The returned operation runs between episodes
+        with teleoperation commands paused.
+        """
+        return None
+
+    def read_temperatures(self) -> dict[str, float] | None:
+        """Read sensor temperatures in degrees Celsius.
+
+        Return an empty mapping if feedback is temporarily unavailable, or None if
+        the device does not expose temperature readings.
+        """
+        return None
+
     @abc.abstractmethod
     def send_action(self, action: RobotAction) -> RobotAction:
         """
@@ -209,3 +244,7 @@ class Robot(abc.ABC):
     def disconnect(self) -> None:
         """Disconnect from the robot and perform any necessary cleanup."""
         pass
+
+    def stop_on_fault(self) -> None:
+        """Release the robot after a fault, using the driver's safe shutdown path."""
+        self.disconnect()

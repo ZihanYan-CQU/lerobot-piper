@@ -54,3 +54,7 @@ class PIPERFollowerConfig(RobotConfig):
     # EMA on teleop targets before JointCtrl: smaller = smoother, more lag. 1.0 = off.
     teleop_joint_alpha: float = 0.25
     teleop_gripper_alpha: float = 0.5
+
+    def validate_reset_gripper_open_position(self, position: float) -> None:
+        if not 0 < position <= 0.1:
+            raise ValueError("Piper reset_gripper_open_position must be in (0, 0.1] meters")

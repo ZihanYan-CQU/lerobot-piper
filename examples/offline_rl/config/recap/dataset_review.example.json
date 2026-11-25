@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "status": "template_not_a_validated_dataset",
+  "protocol_id": "piper_recap_rlinf_v1",
+  "protocol_fingerprint": "sha256:531f823866ba1b8fa7c83eeb0ccaf22216492de24e597fe23b2fa8cb862df0c1",
+  "dataset_snapshot_id": null,
+  "source_sampling_acknowledged": false,
+  "task_instruction": null,
+  "nominal_fps": null,
+  "manual_home": "part_of_task",
+  "return_scale": null,
+  "raw_return_min": null,
+  "raw_return_max": 0.0,
+  "episodes": [
+    {
+      "rollout_id": null,
+      "episode_index": null,
+      "start_frame_inclusive": null,
+      "end_frame_inclusive": null,
+      "outcome": null,
+      "home_completed": null,
+      "home_completion_frame": null,
+      "split": null,
+      "reviewed": false,
+      "review_notes": ""
+    }
+  ],
+  "dataset_type": "rollout"
+}

@@ -1,10 +1,9 @@
 #!/usr/bin/env python
 
 import logging
-import threading
 from collections.abc import Callable
-from functools import cached_property
-from typing import Any
+from functools import cached_property, partial
+from typing import TYPE_CHECKING, Any
 
 from lerobot.cameras.utils import make_cameras_from_configs
 from lerobot.motors.piper.piper_PyAgxArm import PiperMotorsBus, PiperMotorsBusConfig, visual_pad
@@ -12,6 +11,9 @@ from lerobot.utils.errors import DeviceAlreadyConnectedError, DeviceNotConnected
 
 from ..robot import Robot
 from .config_piper_follower import PIPERFollowerConfig
+
+if TYPE_CHECKING:
+    from lerobot.teleoperators import Teleoperator
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +23,7 @@ def get_motor_names(arm: dict[str, Any]) -> list[str]:
 class PIPERFollower(Robot):
     config_class = PIPERFollowerConfig
     name = "piper_follower"
+    gripper_action_keys = ("gripper.pos",)
 
     def __init__(self, config: PIPERFollowerConfig):
         super().__init__(config)
@@ -164,12 +167,27 @@ class PIPERFollower(Robot):
         self._is_calibrated = True  # 标记为已标定
         self._ema_cmd = None
 
-    def get_observation(self) -> dict:
-        """Capture current joint positions and camera images"""
+    def get_episode_reset(self, teleop: "Teleoperator | None") -> Callable[[], None] | None:
+        """Use linked homing when this follower is paired with a Piper leader."""
+        from lerobot.teleoperators.piper_leader import PIPERLeader
+
+        if isinstance(teleop, PIPERLeader):
+            return partial(teleop.calibrate, log=False)
+        return None
+
+    def read_joint_positions(self) -> dict[str, float]:
+        """Read measured joint angles and gripper opening without waiting for cameras."""
         if not self._is_connected:
             raise DeviceNotConnectedError("Piper is not connected. Run `robot.connect()` first.")
+        return self.bus.read_action_positions(self.bus.read_follower())
 
-        obs_dict = self.bus.read_action_positions(self.bus.read_follower())
+    def joint_positions_from_observation(self, observation: dict) -> dict[str, float]:
+        """get_observation already includes this capture's converted CAN feedback."""
+        return super().joint_positions_from_observation(observation)
+
+    def get_observation(self) -> dict:
+        """Capture current joint positions and camera images"""
+        obs_dict = self.read_joint_positions()
 
         # 读取图像
         for name, cam in self.cameras.items():
@@ -191,7 +209,7 @@ class PIPERFollower(Robot):
         timestamps = {}
         for name, cam in self.cameras.items():
             images[name], timestamps[name] = cam.read_latest_with_timestamp(max_age_ms=max_age_ms)
-        obs_dict = self.bus.read_action_positions(self.bus.read_follower())
+        obs_dict = self.read_joint_positions()
         obs_dict.update(images)
         return obs_dict, timestamps
 
@@ -211,36 +229,11 @@ class PIPERFollower(Robot):
         return {f"{motor}.pos": command[index] for index, motor in enumerate(motor_order)}
 
     def send_action_js(self, action: dict[str, float]) -> dict[str, float]:
-        """Receive action dict from record() and send to motor"""
-        if not self._is_connected:
-            raise DeviceNotConnectedError("Piper is not connected.")
-
-        motor_order = ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6", "gripper"]
-        target_joints = [float(action[f"{motor}.pos"]) for motor in motor_order]
-
-        ja = min(1.0, max(0.0, float(self.config.teleop_joint_alpha)))
-        ga = min(1.0, max(0.0, float(self.config.teleop_gripper_alpha)))
-        if ja <= 0.0:
-            ja = 1.0
-        if ga <= 0.0:
-            ga = 1.0
-
-        if ja >= 1.0 - 1e-9 and ga >= 1.0 - 1e-9:
-            cmd = list(target_joints)
-        else:
-            if self._ema_cmd is None:
-                init = self.bus.read_action_positions(self.bus.read_follower())
-                self._ema_cmd = [float(init[f"{m}.pos"]) for m in motor_order]
-            for i in range(6):
-                self._ema_cmd[i] = ja * target_joints[i] + (1.0 - ja) * self._ema_cmd[i]
-            self._ema_cmd[6] = ga * target_joints[6] + (1.0 - ga) * self._ema_cmd[6]
-            cmd = self._ema_cmd
-
-        self.bus.write_js(cmd)
-        return {f"{motor_order[i]}.pos": cmd[i] for i in range(len(motor_order))}
+        """Keep the recording entry point on the shared streaming action path."""
+        return self.send_action(action)
 
     def send_action(self, action: dict[str, float]) -> dict[str, float]:
-        """Receive action dict from record() and send to motor"""
+        """Stream joint and gripper targets with the configured command smoothing."""
         if not self._is_connected:
             raise DeviceNotConnectedError("Piper is not connected.")
 
@@ -258,7 +251,7 @@ class PIPERFollower(Robot):
             cmd = list(target_joints)
         else:
             if self._ema_cmd is None:
-                init = self.bus.read_action_positions(self.bus.read_follower())
+                init = self.read_joint_positions()
                 self._ema_cmd = [float(init[f"{m}.pos"]) for m in motor_order]
             for i in range(6):
                 self._ema_cmd[i] = ja * target_joints[i] + (1.0 - ja) * self._ema_cmd[i]
@@ -268,25 +261,27 @@ class PIPERFollower(Robot):
         self.bus.write_js(cmd)
         return {f"{motor_order[i]}.pos": cmd[i] for i in range(len(motor_order))}
 
-    def temperature_monitor_log(self) -> dict[str,list]:
-        return self.bus.temperature_monitor_log()
+    def read_temperatures(self) -> dict[str, float]:
+        """Read the latest Piper motor and driver temperatures."""
+        return self.bus.read_temperatures()
 
     def electronic_emergency_stop(self) -> None:
         self.bus.electronic_emergency_stop()
 
-    def temperature_monitor_loop(
-            self,
-            events: dict,
-            temperature_limit: float,
-            check_interval: float,
-            stop_event: threading.Event,
-            on_overheat: Callable[[float, float], None] | None = None,
-            display_temperature: bool = False,   # 是否持续在顶部显示温度
-        ):
-        self.bus.temperature_monitor_loop(events,
-                            temperature_limit,
-                            check_interval,
-                            stop_event,
-                            on_overheat,
-                            display_temperature,
-                            )
+    def stop_on_fault(self) -> None:
+        """Stop motion and release resources without issuing a homing command."""
+        errors: list[Exception] = []
+        try:
+            self.bus.stop_on_fault()
+        except Exception as exc:
+            errors.append(exc)
+        for camera in self.cameras.values():
+            try:
+                if camera.is_connected:
+                    camera.disconnect()
+            except Exception as exc:
+                errors.append(exc)
+        self._is_connected = False
+        self._ema_cmd = None
+        if errors:
+            raise ExceptionGroup("Piper follower fault cleanup failed", errors)

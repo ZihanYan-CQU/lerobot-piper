@@ -13,15 +13,77 @@
 # limitations under the License.
 
 import logging
+import math
+from contextlib import AbstractContextManager, nullcontext
 from pprint import pformat
 from typing import cast
 
+from lerobot.lerobot_types import RobotObservation
 from lerobot.utils.import_utils import make_device_from_device_class
 
 from .config import RobotConfig
 from .robot import Robot
 
 logger = logging.getLogger(__name__)
+
+
+def read_measured_action_pose(
+    robot: Robot,
+    observation: RobotObservation | None = None,
+    *,
+    read_lock: AbstractContextManager | None = None,
+) -> dict[str, float]:
+    """Use a driver's snapshot mapping when available, locking only a new hardware read."""
+    reader = getattr(robot, "read_joint_positions", None)
+    project = getattr(robot, "joint_positions_from_observation", None)
+    if (
+        observation is not None
+        and callable(project)
+        and getattr(project, "__func__", None) is not Robot.joint_positions_from_observation
+    ):
+        positions = project(observation)
+    elif observation is not None and (
+        not callable(reader) or getattr(reader, "__func__", None) is Robot.read_joint_positions
+    ):
+        # With the default reader, feedback already uses action names and units.
+        positions = observation
+    else:
+        with read_lock if read_lock is not None else nullcontext():
+            positions = reader() if callable(reader) else robot.get_observation()
+    missing = [key for key in robot.action_features if key not in positions]
+    if missing:
+        raise KeyError(f"Measured joint positions are missing action keys {missing}")
+    pose = {key: float(positions[key]) for key in robot.action_features}
+    if not all(math.isfinite(value) for value in pose.values()):
+        raise ValueError("Non-finite measured joint positions")
+    return pose
+
+
+def bimanual_gripper_action_keys(left: Robot, right: Robot) -> tuple[str, ...]:
+    return (
+        *(f"left_{key}" for key in left.gripper_action_keys),
+        *(f"right_{key}" for key in right.gripper_action_keys),
+    )
+
+
+def register_builtin_robot_configs() -> None:
+    """Register the built-in robot choices before parsing device configuration."""
+    from . import (  # noqa: F401
+        bi_openarm_follower,
+        bi_rebot_b601_follower,
+        bi_so_follower,
+        earthrover_mini_plus,
+        hope_jr,
+        koch_follower,
+        lekiwi,
+        omx_follower,
+        openarm_follower,
+        piper_follower,
+        reachy2,
+        rebot_b601_follower,
+        so_follower,
+        unitree_g1,
+    )
 
 
 def make_robot_from_config(config: RobotConfig) -> Robot:

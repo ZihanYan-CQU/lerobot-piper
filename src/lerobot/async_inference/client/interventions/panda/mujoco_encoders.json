@@ -1,0 +1,19 @@
+{
+  "robot": {
+    "type": "mujoco_panda",
+    "action_keys": ["joint1.pos", "joint2.pos", "joint3.pos", "joint4.pos", "joint5.pos", "joint6.pos", "joint7.pos", "jaw_width.pos"],
+    "observation_keys": ["joint1.encoder", "joint2.encoder", "joint3.encoder", "joint4.encoder", "joint5.encoder", "joint6.encoder", "joint7.encoder", "jaw_width.encoder"]
+  },
+  "intervention": {
+    "type": "teleoperator",
+    "teleop": {
+      "type": "scripted_panda",
+      "action_keys": ["joint1.pos", "joint2.pos", "joint3.pos", "joint4.pos", "joint5.pos", "joint6.pos", "joint7.pos", "jaw_width.pos"]
+    },
+    "alignment_tolerance": {
+      "joint1.pos": 0.19, "joint2.pos": 0.19, "joint3.pos": 0.19, "joint4.pos": 0.19,
+      "joint5.pos": 0.19, "joint6.pos": 0.19, "joint7.pos": 0.19, "jaw_width.pos": 0.045
+    }
+  },
+  "reset_gripper_open_position": 0.07
+}

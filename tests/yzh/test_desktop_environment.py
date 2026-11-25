@@ -54,7 +54,7 @@ class FakeProcess:
 class MergeEnvironmentTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.merge = load_file("_piper_merge_environment_test", YZH / "merge_datasets_gui.py")
+        cls.merge = load_file("_piper_merge_environment_test", YZH / "dataset_tools/merge.py")
 
     def setUp(self):
         self.environment = dict.fromkeys(POLLUTANTS, "/foreign/environment")
@@ -155,18 +155,34 @@ class MonitorEnvironmentTests(unittest.TestCase):
             self.assertIn("--no-topmost", command)
             self.assertIn("--no-training", command)
             environment = os.environ.copy()
-            for name in (*POLLUTANTS, "UV_PROJECT", "UV_PYTHON", "CONDA_PREFIX", "VIRTUAL_ENV", "QT_PLUGIN_PATH"):
+            for name in (
+                *POLLUTANTS,
+                "UV_PROJECT",
+                "UV_PYTHON",
+                "CONDA_PREFIX",
+                "VIRTUAL_ENV",
+                "QT_PLUGIN_PATH",
+            ):
                 environment[name] = "/foreign/environment"
             environment.update(DISPLAY=":test", HF_HOME="/keep/hf")
             result = subprocess.run(command, env=environment, capture_output=True, text=True, check=True)
             received = json.loads(result.stdout)
-            self.assertEqual(received["args"][:5], ["run", "--project", str(project), "--python", str(python)])
+            self.assertEqual(
+                received["args"][:5], ["run", "--project", str(project), "--python", str(python)]
+            )
             self.assertIn("--no-sync", received["args"])
             self.assertEqual(received["env"]["UV_PROJECT_ENVIRONMENT"], str(project / ".venv"))
             self.assertNotIn("/foreign", received["env"]["PATH"])
             self.assertEqual(received["env"]["DISPLAY"], ":test")
             self.assertEqual(received["env"]["HF_HOME"], "/keep/hf")
-            for name in (*POLLUTANTS, "UV_PROJECT", "UV_PYTHON", "CONDA_PREFIX", "VIRTUAL_ENV", "QT_PLUGIN_PATH"):
+            for name in (
+                *POLLUTANTS,
+                "UV_PROJECT",
+                "UV_PYTHON",
+                "CONDA_PREFIX",
+                "VIRTUAL_ENV",
+                "QT_PLUGIN_PATH",
+            ):
                 self.assertNotIn(name, received["env"])
 
     def test_missing_project_does_not_write_an_unstable_autostart(self):
@@ -222,7 +238,7 @@ class MonitorEnvironmentTests(unittest.TestCase):
 class ReviewDependencyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.review = load_file("_piper_review_environment_test", YZH / "lerobot_review_dataset.py")
+        cls.review = load_file("_piper_review_environment_test", YZH / "dataset_tools/review.py")
 
     def test_missing_customtkinter_points_to_project_desktop_and_dataset_extras(self):
         with patch.object(self.review, "ctk", None), self.assertRaises(SystemExit) as error:
