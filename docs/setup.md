@@ -55,7 +55,7 @@ unset VIRTUAL_ENV
 | Pi0.5 训练 | `uv sync --locked --extra pi05-training` | 单卡 / 多卡、guided / trained RTC、数据集 |
 | GPU 推理服务器 | `uv sync --locked --extra pi05-server` | deployment / DAgger、gRPC、Pi0.5、诊断 |
 | Piper 真机部署 / DAgger | `uv sync --locked --extra piper-client` | gRPC、pyAgxArm、CAN、数据集、RealSense、键盘控制 |
-| 单机 Pi0.5 + Piper 推理 | `uv sync --locked --extra pi05-server --extra piper-client` | 同一机器运行模型和机器人；见[本地部署](deployment.md#local) |
+| 单机 Pi0.5 + Piper 推理、采集 | `uv sync --locked --extra pi --extra piper` | 用于 OpenCV 相机自主部署和 RLT。使用 RealSense 时加 `--extra intelrealsense`。采集 DAgger、采集 RECAP 或部署已训练的 RECAP 策略时加 `--extra dataset`。[本地部署](deployment.md#local) |
 | Piper 遥操作 / 普通数采，含实时画面 | `uv sync --locked --extra piper-client --extra core_scripts` | 上述机器人依赖及录制 / 遥操作 CLI 的可视化依赖 |
 | 数据集查看 / 过滤 / 合并 | `uv sync --locked --extra dataset_viz --extra desktop` | 数据读写、视频解码、可视化和审查 GUI |
 | WN-A100 / GitHub 上传 GUI | `uv sync --locked --extra desktop` | 使用 PyQt5；数据审核 GUI 的 CustomTkinter 也在此 extra，Pillow 为核心依赖 |

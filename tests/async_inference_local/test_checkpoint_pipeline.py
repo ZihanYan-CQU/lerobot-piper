@@ -152,7 +152,10 @@ def test_saved_pi05_processors_reload_rename_normalize_and_reanchor_without_real
     first = engine.predict(request(10.0, Prefix(0, ())), 0.01)
     np.testing.assert_allclose(first.chunk.cpu, np.tile([11.0, 2.0], (6, 1)), atol=1e-6)
     second = engine.predict(request(20.0, Prefix(0, (PlanSlice(first.chunk, 0, 6),))), 0.01)
-    torch.testing.assert_close(calls[1][1]["prev_chunk_left_over"], torch.tensor([[-5.0, 0.0]]).repeat(6, 1))
+    prefix_rows = config.rtc.execution_horizon if mode == "guided" else config.actions_per_chunk
+    torch.testing.assert_close(
+        calls[1][1]["prev_chunk_left_over"], torch.tensor([[-5.0, 0.0]]).repeat(prefix_rows, 1)
+    )
     pixels = 127 / 255
     if visual_normalization != NormalizationMode.IDENTITY:
         pixels = (pixels - 0.5) / 0.25

@@ -11,6 +11,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from lerobot.common.metadata_recap import LOAD_ID_FIELDS
 from lerobot.rl.recap.configs import RecapProtocolConfig
 
 from .review import DatasetReview, EpisodeReview
@@ -260,14 +261,14 @@ class RecapSource:
         if (
             not isinstance(model, dict)
             or model.get("schema_version") != 1
-            or model.get("identity_source") != "server_checkpoint_files"
+            or model.get("identity_source") not in LOAD_ID_FIELDS
         ):
             raise ValueError(f"Missing source model identity: {path}")
         if not isinstance(model.get("model_version"), str) or not re.fullmatch(
             r"sha256:[0-9a-f]{64}", model["model_version"]
         ):
             raise ValueError(f"Invalid source model fingerprint: {path}")
-        if not model.get("server_load_id") or not model.get("policy_type"):
+        if not model.get(LOAD_ID_FIELDS[model["identity_source"]]) or not model.get("policy_type"):
             raise ValueError(f"Incomplete source model identity: {path}")
 
     def video_reference(self, metadata: dict, camera: str) -> tuple[str, float]:

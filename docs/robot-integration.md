@@ -105,6 +105,8 @@ uv run --no-sync python -m lerobot.async_inference.client.robot_client_dagger --
 
 ### 先在仿真中验证
 
+需要参考双臂和双主手的手动接管时，可用 Dobot 官方四臂 USD 验证普通录制、远程 DAgger 和 RECAP。同一份配置会在暂停后检查两侧六轴及夹爪，任一侧超差都能重试。[X-Trainer 接入、仿真与手动操作](advanced/xtrainer.md)
+
 从仓库根目录运行。首次使用时准备测试环境和 Panda 模型。已有 Menagerie 模型可给 `prepare` 增加 `--source /path/to/franka_emika_panda`。测试使用脚本策略和本机 gRPC，不需要真机或训练好的权重。[仿真环境与模型资源](advanced/simulation.md#panda)
 
 ```bash

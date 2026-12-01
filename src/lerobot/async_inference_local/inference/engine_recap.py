@@ -2,18 +2,17 @@
 
 import copy
 
-import numpy as np
 import torch
 
 from lerobot.datasets.recap.snapshot import load_json
 from lerobot.policies.pi05.rlinf.recap.inference import (
     RecapInferencePolicy,
     RecapObservationAdapter,
+    raw_camera_features,
     validate_feature_order,
 )
 from lerobot.policies.pi05.rlinf.recap.policy_checkpoint import load_policy_checkpoint
 from lerobot.processor import NormalizerProcessorStep, RelativeActionsProcessorStep
-from lerobot.utils.constants import OBS_STATE
 
 from .engine import LocalPolicyEngine
 from .observation import ObservationPreparer
@@ -54,11 +53,14 @@ class LocalRecapEngine(LocalPolicyEngine):
         if config.actions_per_chunk > cfg.chunk_size:
             raise ValueError("actions_per_chunk exceeds the checkpoint horizon")
         validate_feature_order(action_keys, normalization["action_feature_names"], "action")
-        # Reuse the established camera-mapping/state validation, not its optional
-        # early image resize. Train and deploy both let PI05 resize/pad raw RGB.
-        layout = ObservationPreparer(config, cfg, observation_features)
-        validate_feature_order(layout.state_keys, normalization["state_feature_names"], "state")
-        self._layout = layout
+        cameras = raw_camera_features(
+            {f"observation.images.{k}": v for k, v in observation_features.items() if isinstance(v, tuple)},
+            policy.config,
+            config.rename_map,
+        )
+        # Keep the declared raw camera resolution until the RECAP processor resizes and pads.
+        self.prepare = ObservationPreparer(config, cfg, observation_features, raw_image_features=cameras)
+        validate_feature_order(self.prepare.state_keys, normalization["state_feature_names"], "state")
         self.policy = RecapInferencePolicy(policy)
         self.policy.config.rtc_config = copy.deepcopy(config.rtc)
         self.policy.rtc_processor = LocalGuidedRTCProcessor(self.policy.config.rtc_config)
@@ -74,24 +76,3 @@ class LocalRecapEngine(LocalPolicyEngine):
         self.action_dim = cfg.action_feature.shape[0]
         self.trained_delay = 0
         self.policy.eval()
-
-    def prepare(self, values, task):
-        """Copy raw RGB and ordered state without changing the training image contract."""
-        batch = {
-            OBS_STATE: torch.tensor([[values[k] for k in self._layout.state_keys]], dtype=torch.float32),
-            "task": [task],
-        }
-        for name, (key, _) in self._layout.images.items():
-            image = values[name]
-            if (
-                not isinstance(image, np.ndarray)
-                or image.dtype not in (np.uint8, np.float32)
-                or image.ndim != 3
-                or image.shape[-1] != 3
-            ):
-                raise ValueError("RECAP cameras must return HWC RGB uint8 or float32")
-            tensor = torch.from_numpy(image.copy()).permute(2, 0, 1).float()
-            if image.dtype == np.uint8:
-                tensor = tensor / 255
-            batch[key] = tensor.unsqueeze(0)
-        return batch

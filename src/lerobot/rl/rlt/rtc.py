@@ -5,19 +5,19 @@ owner computes z, guided reference, and actor output. The boundary observation
 and pending prefix form the state. Receipts, never predictions, populate replay.
 """
 
-from contextlib import nullcontext
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
 import torch
 
-from lerobot.async_inference.shared.rlt_remote import (
+from lerobot.policies.rlt_actor.configuration_rlt_actor import OBS_REFERENCE, OBS_RTC_MASK, OBS_RTC_PREFIX
+from lerobot.policies.rlt_actor.modeling_rlt_actor import validate_observation
+from lerobot.rl.rlt.types import (
     RLTFinished,
     RLTPlan,
     RLTRequest,
 )
-from lerobot.policies.rlt_actor.configuration_rlt_actor import OBS_REFERENCE, OBS_RTC_MASK, OBS_RTC_PREFIX
-from lerobot.policies.rlt_actor.modeling_rlt_actor import validate_observation
 
 from .replay import FixedWindowCollector, FixedWindowReplayBuffer, owned_state, replay_spec
 
@@ -134,7 +134,26 @@ class RLTOverlapPlanner:
         if prefix is None or prefix.shape != expected.shape or not torch.equal(prefix.cpu(), expected.cpu()):
             raise ValueError("RTC prefix differs from the committed continuation")
 
-    def process(self, request: RLTRequest, *, admit=lambda: True, commit_guard=None):
+    def _executed_window(self, previous, request, next_state):
+        collector = FixedWindowCollector(self.config)
+        collector.begin(
+            previous.state,
+            planned_action=previous.planned_action,
+            episode_id=self.episode_id_offset + request.generation,
+            start_step=previous.plan.start_step,
+            policy_version=previous.plan.policy_version,
+        )
+        for step in request.previous.steps:
+            collector.record(
+                previous.coordinates.normalize(step.action),
+                step.reward,
+                terminated=step.terminated,
+                truncated=step.truncated,
+                intervention=step.intervention,
+            )
+        return collector.finish(next_state)
+
+    def process(self, request: RLTRequest, *, admit=lambda: True, commit_guard=None) -> RLTPlan | RLTFinished:
         """Compute privately, then publish replay only if transport still admits this generation."""
         self._validate(request)
         cfg = self.config
@@ -161,7 +180,7 @@ class RLTOverlapPlanner:
             actions = coordinates.decode(normalized)
             if request.committed_prefix is not None:
                 actions[: cfg.rtc_prefix_steps] = request.committed_prefix.cpu()
-            plan = RLTPlan(
+            plan = request.plan_type(
                 self.session,
                 request.generation,
                 request.window,
@@ -172,38 +191,26 @@ class RLTOverlapPlanner:
                 self.policy_version,
                 replay_spec(cfg),
             )
-        with commit_guard if commit_guard is not None else nullcontext():
-            # admit must serialize with transport generation fencing (the server holds its lock here).
+        transition = self._executed_window(previous, request, state) if previous is not None else None
+        with ExitStack() as stack:
+            staged = None
+            if transition is not None and self.journal_dir is not None:
+                shard = FixedWindowReplayBuffer(cfg, capacity=1)
+                shard.add(transition)
+                path = self.journal_dir / f"g{request.generation:012d}_s{previous.plan.start_step:012d}.pt"
+                staged = stack.enter_context(shard.staged_save(path))
+
+            # Keep serialization and fsync outside the robot's pause/reset lock. Revocation
+            # and making the finished journal entry visible must still be mutually exclusive.
+            if commit_guard is not None:
+                stack.enter_context(commit_guard)
             if not admit():
                 raise InterruptedError("RLT generation was invalidated during inference")
-            if previous is not None:
-                collector = FixedWindowCollector(cfg)
-                collector.begin(
-                    previous.state,
-                    planned_action=previous.planned_action,
-                    episode_id=self.episode_id_offset + request.generation,
-                    start_step=previous.plan.start_step,
-                    policy_version=previous.plan.policy_version,
-                )
-                for step in request.previous.steps:
-                    collector.record(
-                        previous.coordinates.normalize(step.action),
-                        step.reward,
-                        terminated=step.terminated,
-                        truncated=step.truncated,
-                        intervention=step.intervention,
-                    )
-                transition = collector.finish(state)
-                # One atomic small shard avoids repeatedly copying/saving the entire live ring.
-                if self.journal_dir is not None:
-                    shard = FixedWindowReplayBuffer(cfg, capacity=1)
-                    shard.add(transition)
-                    path = (
-                        self.journal_dir / f"g{request.generation:012d}_s{previous.plan.start_step:012d}.pt"
-                    )
-                    if path.exists():
-                        raise FileExistsError("Duplicate RLT journal window")
-                    shard.save(path)
+            if staged is not None:
+                if path.exists():
+                    raise FileExistsError("Duplicate RLT journal window")
+                staged.replace(path)
+            if transition is not None:
                 self.replay.add(transition)
             if request.dry_run:
                 return plan
@@ -220,7 +227,9 @@ class RLTOverlapPlanner:
                 )
             )
             if request.final:
-                return RLTFinished(self.session, request.generation, request.window, len(self.replay))
+                return request.finished_type(
+                    self.session, request.generation, request.window, len(self.replay)
+                )
             return plan
 
 

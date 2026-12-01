@@ -13,8 +13,10 @@ from threading import Lock, RLock, Thread, current_thread
 import numpy as np
 
 from lerobot.light import StatusCue, make_status_indicator
+from lerobot.robots.intervention.base import HandoverRejectedError
 
 from ..control.dagger_io import DaggerRobotIO
+from ..control.intervention import PiperIntervention
 from ..control.piper_dagger import PiperControlMode, PiperHandoverAlignmentError
 from ..inference.engine import LocalPolicyEngine
 from ..recording.correction import DaggerCorrectionRecorder
@@ -47,7 +49,17 @@ class LocalDagger(LocalDeployment):
         status_indicator=None,
     ):
         """Create the adapter and its synchronization state."""
-        io = robot_io if robot_io is not None else DaggerRobotIO(robot, config.hardware, config.action_keys)
+        io = (
+            robot_io
+            if robot_io is not None
+            else DaggerRobotIO(
+                robot,
+                config.hardware,
+                config.action_keys,
+                controller_factory=config.intervention.make_controller,
+                piper_controller=isinstance(config.intervention, PiperIntervention),
+            )
+        )
         # Do not start motion until recording and the DAgger watchdog are initialized.
         super().__init__(replace(config, autostart=False), robot, engine_factory=engine_factory, robot_io=io)
         self.dagger_config = config
@@ -71,6 +83,11 @@ class LocalDagger(LocalDeployment):
         """Return the current handover phase."""
         with self._condition:
             return self._phase
+
+    def _interpolation_origin(self, command, applied):
+        # The original local dual-Piper schedule interpolates from the applied target.
+        # Software intervention backends use the previous policy endpoint, as on the remote client.
+        return applied if self.io.piper_controller else command.values
 
     def status(self) -> dict:
         """Include this run's correction count and any required recovery."""
@@ -99,7 +116,7 @@ class LocalDagger(LocalDeployment):
     def _ensure_live(self) -> None:
         if self.stop_event.is_set():
             if self.io.controller is not None:
-                self.io.controller.bridge.disable()
+                self.io.disable_correction()
             raise RuntimeError("DAgger is stopping")
 
     @contextmanager
@@ -117,13 +134,7 @@ class LocalDagger(LocalDeployment):
         try:
             super().start()
             self._ensure_live()
-            self.recorder = self._recorder_factory(
-                self.io.robot,
-                self.io.controller.read_expert_action,
-                self.dagger_config.dataset,
-                observation_lock=self.io.capture_lock,
-                observation_reader=lambda: self.io.correction_observation(self.config.observation_max_age_s),
-            )
+            self.recorder = self._make_recorder()
             self.recorder.start()
             self._indicator.start()
             # The watchdog also waits for dataset discard. Hardware access is
@@ -144,6 +155,15 @@ class LocalDagger(LocalDeployment):
             self._fault("DAgger startup", exc)
             self.stop()
             raise
+
+    def _make_recorder(self):
+        return self._recorder_factory(
+            self.io.robot,
+            self.io.controller.read_expert_action,
+            self.dagger_config.dataset,
+            observation_lock=self.io.capture_lock,
+            observation_reader=lambda: self.io.correction_observation(self.config.observation_max_age_s),
+        )
 
     def _target_reached(self) -> bool:
         return bool(
@@ -198,6 +218,9 @@ class LocalDagger(LocalDeployment):
                 raise
             self._show(StatusCue.PAUSED)
 
+    def _begin_correction_capture(self):
+        self.recorder.begin(self._task)
+
     def start_correction(self) -> None:
         """Verify physical alignment, then allow the master CAN stream and recording."""
         with self._transition():
@@ -208,11 +231,11 @@ class LocalDagger(LocalDeployment):
                     self._ensure_live()
                     self.io.controller.enter_correction()
                     self._ensure_live()
-                    self.recorder.begin(self._task)
+                    self._begin_correction_capture()
                     with self._condition:
                         self._invalidate_locked()
                         self._phase = DaggerPhase.CORRECTING
-            except PiperHandoverAlignmentError:
+            except (PiperHandoverAlignmentError, HandoverRejectedError):
                 # The controller has already closed the gate and restored PAUSED.
                 self._show(StatusCue.WARNING)
                 raise
@@ -308,7 +331,7 @@ class LocalDagger(LocalDeployment):
                     # A failed forwarding link can leave the human-held master
                     # far from the follower. Only an explicit reset may switch
                     # it back to follower mode and command a common hold pose.
-                    self.io.controller.bridge.disable()
+                    self.io.disable_correction()
         except Exception as recovery_error:
             self._fault("DAgger recovery", recovery_error)
             return
@@ -324,31 +347,46 @@ class LocalDagger(LocalDeployment):
         controller = self.io.controller
         try:
             if controller is not None:
-                controller.bridge.disable()
+                self.io.disable_correction()
         finally:
             super()._fault(operation, error)
 
+    def _monitor_capture(self):
+        return self.phase == DaggerPhase.CORRECTING
+
     def _correction_watchdog(self) -> None:
-        while not self.stop_event.wait(0.02):
-            if self.phase != DaggerPhase.CORRECTING:
+        # The physical CAN bridge drives itself. Software experts need one dispatch per motor tick.
+        period = (
+            0.02 if self.io.piper_controller else 1 / (self.config.fps * self.config.interpolation_multiplier)
+        )
+        next_check = next_step = time.monotonic()
+        while not self.stop_event.wait(max(0, next_check - time.monotonic())):
+            now = time.monotonic()
+            next_check = now + 0.02
+            if not self._monitor_capture():
                 continue
             if not self._transition_lock.acquire(blocking=False):
                 continue
             try:
-                if self.phase != DaggerPhase.CORRECTING or self.stop_event.is_set():
+                if not self._monitor_capture() or self.stop_event.is_set():
                     continue
                 error = self.recorder.last_error
                 restore_hold = True
                 operation = "record correction"
-                if error is None:
+                if error is None and self.phase == DaggerPhase.CORRECTING:
+                    if now < next_step:
+                        next_check = min(next_check, next_step)
+                        continue
                     try:
                         with self._command_lock, self.io.capture_lock:
                             if not self.stop_event.is_set():
-                                self.io.controller.assert_correction_healthy()
+                                next_step = time.monotonic() + period
+                                next_check = min(next_check, next_step)
+                                self.io.step_correction()
                     except Exception as exc:
                         error = exc
-                        restore_hold = False
-                        operation = "CAN correction bridge"
+                        restore_hold = not self.io.piper_controller
+                        operation = "CAN correction bridge" if self.io.piper_controller else "expert control"
                 if error is not None:
                     self._recoverable_fault(operation, error, restore_hold=restore_hold)
                     # Discard the failed window outside the hardware locks. A
@@ -369,7 +407,7 @@ class LocalDagger(LocalDeployment):
             self._condition.notify_all()
         if self.io.controller is not None:
             try:
-                self.io.controller.bridge.disable()
+                self.io.disable_correction()
             except Exception as exc:
                 with self._condition:
                     if self._failure is None:
@@ -451,7 +489,10 @@ class LocalDagger(LocalDeployment):
                 controller = self.io.controller
                 if (
                     controller is not None
-                    and controller.mode == PiperControlMode.CORRECTING
+                    and (
+                        self._phase == DaggerPhase.CORRECTING
+                        or (self.io.piper_controller and controller.mode == PiperControlMode.CORRECTING)
+                    )
                     and not self._failure
                 ):
                     try:

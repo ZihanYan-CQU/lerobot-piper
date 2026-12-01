@@ -3,15 +3,11 @@
 import copy
 import threading
 from dataclasses import replace
-from pathlib import Path
 from queue import Empty, Queue
 
-from lerobot.policies.rlt_actor import RLTActorConfig, RLTActorPolicy
-from lerobot.rl.rlt.features import FrozenRLTFeatures
-from lerobot.rl.rlt.online import RLTOnlineLearner
-from lerobot.rl.rlt.replay import FixedWindowReplayBuffer, replay_spec
-from lerobot.rl.rlt.rtc import RLTOverlapPlanner, warmstart_rtc_actor
-from lerobot.utils.constants import OBS_STATE
+from lerobot.rl.rlt.features import FrozenRLTFeatures as FrozenRLTFeatures
+from lerobot.rl.rlt.rtc import RLTOverlapPlanner
+from lerobot.rl.rlt.session import RLTRolloutSession
 
 from ..shared.image_transport import (
     IMAGE_TRANSPORT_METADATA_KEY,
@@ -21,8 +17,13 @@ from ..shared.image_transport import (
 )
 from ..shared.rlt_remote import RLT_PROTOCOL_VERSION, RLTFailure, RLTRequest, RLTSetup
 
+# Both import paths use the requesting protocol's reply classes.
+RemoteRLTPlanner = RLTOverlapPlanner
 
-class RemoteRLTServer:
+
+class RemoteRLTServer(RLTRolloutSession):
+    planner_type = RemoteRLTPlanner
+
     def __init__(self, server, setup: RLTSetup, context):
         cfg = server.config.rlt
         if server.prefix != "policy_server_deployment":
@@ -43,59 +44,17 @@ class RemoteRLTServer:
             or any(ch not in "0123456789abcdef" for ch in setup.session)
         ):
             raise ValueError("Invalid RLT session identifier")
-        actor = None
-
-        def configure_features(source, identity):
-            nonlocal actor
-            if source.type != "pi05" or source.backend != "rlinf" or not source.use_rlt or source.use_peft:
-                raise ValueError("RLT deployment requires a merged/full Stage 1 RLinf PI05 RLT checkpoint")
-            expected_names = source.action_feature_names
-            if not expected_names or [x.removesuffix(".pos") for x in expected_names] != [
-                x.removesuffix(".pos") for x in setup.action_names
-            ]:
-                raise ValueError("Robot action order must match saved Stage 1 action_feature_names")
-            actor_cfg = RLTActorConfig(
-                feature_model_id=identity,
-                io_contract=cfg.io_contract,
-                z_dim=source.rlt_embed_dim,
-                proprio_dim=source.input_features[OBS_STATE].shape[0],
-                action_dim=source.output_features["action"].shape[0],
-                execution_horizon=cfg.execution_horizon,
-                reference_horizon=source.chunk_size,
-                rtc_prefix_steps=cfg.prefix_steps,
-                device=setup.policy.device,
-                push_to_hub=False,
-            )
-            if cfg.actor_checkpoint:
-                saved_cfg = RLTActorConfig.from_pretrained(cfg.actor_checkpoint)
-                saved_cfg.device = setup.policy.device
-                if saved_cfg.feature_model_id != identity:
-                    raise ValueError("RLT actor belongs to different frozen Stage 1 weights/processors")
-                loaded = RLTActorPolicy.from_pretrained(cfg.actor_checkpoint, config=saved_cfg, strict=True)
-                actor_cfg = replace(
-                    actor_cfg, hidden_dims=saved_cfg.hidden_dims, exploration_std=saved_cfg.exploration_std
-                )
-                if replay_spec(saved_cfg) == replay_spec(actor_cfg):
-                    actor = loaded
-                elif cfg.warmstart_stage2_actor:
-                    actor = RLTActorPolicy(actor_cfg)
-                    warmstart_rtc_actor(loaded, actor)
-                else:
-                    raise ValueError(
-                        "RTC actor schema differs; explicitly enable warmstart_stage2_actor for policy-only transfer"
-                    )
-                actor.to(setup.policy.device).eval()
-            return actor_cfg
-
-        compile_model = server.config.pi05_inference.compile_model
-        self.features = FrozenRLTFeatures.from_pretrained(
-            setup.policy.pretrained_name_or_path,
-            config_factory=configure_features,
+        self.work_available = threading.Event()
+        super().__init__(
+            cfg,
+            checkpoint=setup.policy.pretrained_name_or_path,
+            action_names=setup.action_names,
             device=setup.policy.device,
-            compile_model=bool(compile_model),
-            compile_mode=server.config.pi05_inference.compile_mode or "default",
+            session=setup.session,
+            compile_model=server.config.pi05_inference.compile_model,
+            compile_mode=server.config.pi05_inference.compile_mode,
+            on_snapshot=self.work_available.set,
         )
-        actor_cfg = self.features.config
         self.image_plan = {}
         if setup.client_image_resize:
             self.image_plan = negotiate_image_transport(
@@ -109,34 +68,6 @@ class RemoteRLTServer:
             context.send_initial_metadata(
                 ((IMAGE_TRANSPORT_METADATA_KEY, image_transport_metadata(self.image_plan)),)
             )
-        self.replay = FixedWindowReplayBuffer(actor_cfg, capacity=cfg.replay_capacity, seed=cfg.online.seed)
-        self.learner = None
-        self.work_available = threading.Event()
-        self._online_version = -1
-        self._online_closed = False
-        self._rollout_actor = actor
-        if cfg.online.enabled:
-            self.learner = RLTOnlineLearner(
-                self.replay,
-                cfg.online,
-                actor=actor,
-                require_rollout_ack=True,
-                on_snapshot=self.work_available.set,
-            )
-            self.replay = self.learner.replay
-            self._rollout_actor = copy.deepcopy(self.learner.algorithm.policy).to(setup.policy.device).eval()
-            # The inference owner installs only an available learner snapshot,
-            # including on resume. Otherwise collection keeps using the frozen VLA.
-            actor = None
-        self.planner = RLTOverlapPlanner(
-            self.features,
-            self.replay,
-            actor=actor,
-            session=setup.session,
-            journal_dir=Path(cfg.replay_dir) / setup.session,
-            policy_version=cfg.actor_version,
-            episode_id_offset=self.replay.next_episode_id if cfg.online.resume_checkpoint else 0,
-        )
         self.setup, self.server = setup, server
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)
@@ -168,19 +99,6 @@ class RemoteRLTServer:
             self.requests.put_nowait(copy.deepcopy(request))
             self.work_available.set()
 
-    def _sync_online_actor(self):
-        if self.learner is None:
-            return
-        snapshot = self.learner.snapshot(after_version=self._online_version)
-        if snapshot is not None:
-            # Only the inference owner installs weights, between inference calls.
-            # The executing plan/receipt keeps its original actions and version.
-            self._rollout_actor.load_rollout_weights(snapshot)
-            self.planner.actor = self._rollout_actor
-            self.planner.policy_version = snapshot["version"]
-            self._online_version = snapshot["version"]
-            self.learner.acknowledge_snapshot(snapshot["version"])
-
     def _run(self):
         try:
             while not self.stop_event.is_set():
@@ -188,7 +106,7 @@ class RemoteRLTServer:
                 # or request cannot lose its wakeup. Idle rollout owners can sync
                 # weights without waiting for another episode/request.
                 self.work_available.clear()
-                self._sync_online_actor()
+                self.sync_online_actor()
                 try:
                     request = self.requests.get_nowait()
                 except Empty:
@@ -245,8 +163,6 @@ class RemoteRLTServer:
         self.thread.join(timeout=30)
         if self.thread.is_alive():
             raise RuntimeError("RLT worker did not stop; refusing a concurrent GPU owner")
-        if self.learner is not None and not self._online_closed:
-            destination = Path(self.learner.config.checkpoint_dir) / self.setup.session / "final"
-            self.learner.close(checkpoint=destination)
-            self._online_closed = True
+        destination = self.close_learner()
+        if destination is not None:
             self.server.logger.info("RLT online learner checkpoint saved to %s", destination)

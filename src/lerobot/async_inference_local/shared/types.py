@@ -28,6 +28,7 @@ class ActionChunk:
     absolute: torch.Tensor
     cpu: np.ndarray
     source_at: float
+    source_sequence: int = -1
 
     def __len__(self) -> int:
         """Return the number of action rows represented by this object."""

@@ -2,9 +2,9 @@
 
 [返回手册首页](../README.md)
 
-RLT 使用独立的特征训练、actor-critic 与 replay 流程。先核对 Stage 1 模型及数据身份，再进入 Stage 2 或远端采集。
+RLT 使用独立的特征训练、actor-critic 与 replay 流程。核对 Stage 1 模型及数据身份后，可在机器人本机或通过远端服务采集 replay。
 
-准备环境 → Stage 1 训练和导出 → replay 训练或续训 → 远端采集与更新。不要把 RECAP 数据直接当作 RLT replay。
+准备环境 → Stage 1 训练和导出 → 采集带奖励的执行窗口 → 用 replay 训练 Stage 2，或在采集期间在线更新。
 
 本页章节：[两阶段训练、导出与远端采集](#workflow) · [checkpoint、LoRA、replay 与时延排错](#problems)。
 
@@ -20,6 +20,7 @@ RLT 使用独立的特征训练、actor-critic 与 replay 流程。先核对 Sta
 | --- | --- |
 | 在任务模型上训练 RLT 特征 | [Stage 1](#workflow-1-stage-1训练与导出特征模型) |
 | 用已采集的 latent replay 训练 / 续训 actor | [离线学习](#workflow-2-从已有-replay-训练或续训) |
+| 在机器人本机采集 replay、更新 actor 或恢复学习 | [单机 RLT](#local-rlt) |
 | 用现有 deployment 客户端采集带奖励的远端执行窗口 | [远端 RLT](#workflow-3-远端-rlt-采集与部署) |
 | 采集时学习并在窗口边界加载新 actor | [在线学习](#workflow-在线学习与权重更新) |
 | 自己编写同步采集程序、对接任务奖励 | [同步采集接口](#workflow-4-同步采集接口与迁移) |
@@ -90,7 +91,7 @@ uv run --no-sync python examples/tutorial/pi05/export_rlt.py \
 
 ### 2. 从已有 replay 训练或续训
 
-输入必须是 `FixedWindowReplayBuffer.save()` 生成的文件，或远端 RLT 的**一个 session 目录**。普通 LeRobotDataset、DAgger 数据集和 RECAP sidecar 不能直接替代它。
+输入可以是 `FixedWindowReplayBuffer.save()` 生成的文件，也可以是单机或远端 RLT 的**一个 session 目录**，其中每个分片记录一个实际执行窗口。
 
 以下命令不加载 VLA 权重，也不连接机器人：
 
@@ -122,6 +123,25 @@ uv run --no-sync python examples/tutorial/pi05/train_rlt_stage2.py \
 Stage 2 默认三层 256 的 tanh actor、双 LayerNorm+tanh critics，`gamma=0.96`、`tau=0.005`、Q/BC 权重 `0.1/5`、reference dropout `0.5`、探索标准差 `0.002`；Adam 学习率均 `3e-4`，clip 10，critic:actor 为 4:1，从第 0 次更新起更新 actor，target 每次更新。
 
 远端采集后把第一条命令的输入换成 `--replay outputs/piper_rlt_rtc/SESSION_UUID`。session 位于推理服务器；在另一台学习机训练前先复制它。同步 Stage 2 和远端 RTC replay 的结构不同，不要混合或把前者完整 checkpoint 当作后者续训输入。
+
+<a id="local-rlt"></a>
+
+### 单机 RLT 采集与在线学习
+
+使用含 RLT 特征权重、已合并并带有处理器的 Stage 1 PI05 checkpoint。机器人动作名称和顺序须匹配模型。Piper 双相机示例使用 30 Hz 策略、60 Hz 电机控制、10 步执行窗口和 3 步已承诺前缀。
+
+```bash
+uv run --no-sync python -m lerobot.async_inference_local.scripts.rlt \
+  --config_path=src/lerobot/async_inference_local/config/piper_rlt.json \
+  --pretrained_name_or_path=/absolute/path/to/stage1 \
+  --rlt.replay_dir=/data/local_rlt_replay
+```
+
+启动时先用真实观测预热一次首窗口和一次续接窗口，再测量 `max(1, inference.warmup_runs)` 次续接。每次都须短于 `rlt.prefix_steps / fps - rlt.budget_margin_s` 才会进入 ready。整个过程不下发动作，也不写入 replay。
+
+出现 ready 后输入 `/start`。手工奖励支持 `/success`、`/failure` 和 `/truncate`，也可用 `--rlt.reward_provider=my_task:reward` 指定返回 `RewardSignal` 的任务函数。函数接收新观测和驱动实际下发的动作。每个策略步只记一次奖励，多个电机插值 tick 形成一个策略步。暂停、复位或退出会撤销当前代际，已写入的完整窗口保留在 `replay_dir/<session>/`。迟到的推理结果不能延长已承诺前缀。
+
+可用 `--rlt.actor_checkpoint=/path/to/actor` 加载已有 RTC actor。需要从兼容的非 RTC Stage 2 actor 初始化时，另加 `--rlt.warmstart_stage2_actor=true`。开启学习使用 `--rlt.online.enabled=true --rlt.online.checkpoint_dir=/data/local_rlt_learner`，可另设 `--rlt.online.learner_device`。退出完成后，`checkpoint_dir/<session>/final` 包含 actor、critic、优化器和 replay。下次启动时使用 `--rlt.online.enabled=true --rlt.online.resume_checkpoint=/path/to/final`。离线 Stage 2 可以直接读取本次写出的 replay 窗口。
 
 <a id="workflow-3-远端-rlt-采集与部署"></a>
 

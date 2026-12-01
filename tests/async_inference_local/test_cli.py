@@ -1,11 +1,80 @@
 import threading
 import time
+from importlib.resources import files
 
 import pytest
 from test_runtime import FakeEngine, FakeRobot, configuration, wait_for
 
 from lerobot.async_inference_local.runtime.deployment import LocalDeployment, State
 from lerobot.async_inference_local.scripts import deploy
+
+
+def test_xtrainer_sim_camera_from_cli(monkeypatch):
+    parsed = []
+    monkeypatch.setattr(deploy, "run", parsed.append)
+    monkeypatch.setattr(
+        deploy.sys,
+        "argv",
+        [
+            "local",
+            "--robot.type=xtrainer",
+            "--robot.sim_socket=/tmp/xtrainer.sock",
+            '--robot.cameras={"front":{"type":"zmq","server_address":"127.0.0.1",'
+            '"port":5321,"width":320,"height":200,"fps":30}}',
+            "--pretrained_name_or_path=/models/test",
+            "--task=move both arms",
+        ],
+    )
+    deploy.main()
+    (config,) = parsed
+    assert config.robot.type == "xtrainer"
+    assert config.robot.cameras["front"].type == "zmq"
+    assert config.robot.cameras["front"].port == 5321
+
+
+def test_single_machine_preset_from_cli_with_checkpoint_and_device_overrides(monkeypatch):
+    preset = files("lerobot.async_inference_local").joinpath("config", "piper_pi05.json")
+    parsed = []
+    monkeypatch.setattr(deploy, "run", parsed.append)
+    monkeypatch.setattr(
+        deploy.sys,
+        "argv",
+        [
+            "local",
+            f"--config_path={preset}",
+            "--pretrained_name_or_path=/models/test",
+            "--inference.device=cuda:1",
+        ],
+    )
+    deploy.main()
+    (config,) = parsed
+    assert config.pretrained_name_or_path == "/models/test"
+    assert config.inference.device == "cuda:1"
+    assert config.inference.image_mode == "lerobot_float32"
+    assert config.inference.precision_profile == "lerobot"
+    assert list(config.robot.cameras) == ["top", "wrist"]
+    assert int(config.robot.cameras["wrist"].rotation) == 180
+    assert config.rtc.execution_horizon == 20 and config.fps == 30
+    assert not config.autostart
+
+
+def test_piper_rlt_preset_selects_fixed_windows_and_bundled_processors(monkeypatch):
+    from lerobot.async_inference_local.scripts import rlt
+
+    preset = files("lerobot.async_inference_local").joinpath("config", "piper_rlt.json")
+    parsed = []
+    monkeypatch.setattr(rlt, "run", parsed.append)
+    monkeypatch.setattr(
+        deploy.sys, "argv", ["rlt", f"--config_path={preset}", "--pretrained_name_or_path=/stage1"]
+    )
+    rlt.main()
+    (config,) = parsed
+    assert config.pretrained_name_or_path == "/stage1"
+    assert list(config.robot.cameras) == ["top", "wrist"]
+    assert config.fps == 30 and config.interpolation_multiplier == 2
+    assert (config.rlt.execution_horizon, config.rlt.prefix_steps) == (10, 3)
+    assert config.inference.precision_profile == "checkpoint" and config.inference.tokenizer_path is None
+    assert config.rlt.reward_provider == "manual" and not config.autostart
 
 
 def start_cli(monkeypatch, **overrides):
@@ -30,7 +99,7 @@ def start_cli(monkeypatch, **overrides):
     return runtime, robot, commands[0], thread, errors
 
 
-@pytest.mark.parametrize("command", ["/status", "/quit"])
+@pytest.mark.parametrize("command", ["/status", "/quit", "/stop"])
 def test_reset_keeps_status_and_quit_responsive(monkeypatch, capsys, command):
     runtime, robot, commands, thread, errors = start_cli(monkeypatch, reset_duration_s=1.0)
     try:

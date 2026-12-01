@@ -2,9 +2,20 @@
 
 from dataclasses import dataclass
 
-import torch
+from lerobot.rl.rlt import types as windows
 
 from .helpers import RemotePolicyConfig
+
+__all__ = [
+    "RLT_PROTOCOL_VERSION",
+    "RLTFailure",
+    "RLTFinished",
+    "RLTPlan",
+    "RLTReceipt",
+    "RLTRequest",
+    "RLTSetup",
+    "RLTStepReceipt",
+]
 
 RLT_PROTOCOL_VERSION = 1
 
@@ -23,58 +34,34 @@ class RLTSetup:
 
 
 @dataclass(frozen=True)
-class RLTStepReceipt:
-    """One policy interval, after interpolation, using the controller's actual command."""
-
-    action: torch.Tensor
-    reward: float
-    terminated: bool = False
-    truncated: bool = False
-    intervention: bool = False
-
-
-@dataclass(frozen=True)
-class RLTReceipt:
-    window: int
-    start_step: int
-    policy_version: int
-    steps: tuple[RLTStepReceipt, ...]
-
-
-@dataclass(frozen=True)
-class RLTRequest:
-    session: str
-    generation: int
-    window: int
-    start_step: int
-    observation: dict
-    committed_prefix: torch.Tensor | None = None
-    previous: RLTReceipt | None = None
-    final: bool = False
-    dry_run: bool = False
-
-
-@dataclass(frozen=True)
-class RLTPlan:
-    session: str
-    generation: int
-    window: int
-    start_step: int
-    actions: torch.Tensor
-    execution_horizon: int
-    prefix_steps: int
-    policy_version: int
-    replay_spec: dict
-
-
-@dataclass(frozen=True)
-class RLTFinished:
-    session: str
-    generation: int
-    window: int
-    replay_windows: int
-
-
-@dataclass(frozen=True)
 class RLTFailure:
     message: str
+
+
+# Keep the protocol-v1 pickle names stable for deployed peers.
+@dataclass(frozen=True)
+class RLTStepReceipt(windows.RLTStepReceipt):
+    """Wire representation of a dispatched interval."""
+
+
+@dataclass(frozen=True)
+class RLTReceipt(windows.RLTReceipt):
+    """Wire representation of a completed window."""
+
+
+@dataclass(frozen=True)
+class RLTPlan(windows.RLTPlan):
+    """Wire representation of a planned window."""
+
+
+@dataclass(frozen=True)
+class RLTFinished(windows.RLTFinished):
+    """Wire representation of a final acknowledgement."""
+
+
+@dataclass(frozen=True)
+class RLTRequest(windows.RLTRequest):
+    """Retain protocol-v1 reply types even when submitted directly to the planner."""
+
+    plan_type = RLTPlan
+    finished_type = RLTFinished

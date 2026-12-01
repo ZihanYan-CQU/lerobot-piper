@@ -17,10 +17,9 @@ from typing import Any
 
 import numpy as np
 import torch
-from PIL import Image
 
 from lerobot.configs import FeatureType, NormalizationMode
-from lerobot.policies.common.vla_utils import resize_with_pad_torch
+from lerobot.policies.common.vla_utils import resize_openpi, resize_with_pad_torch
 from lerobot.policies.pi05.processor_pi05 import Pi05PrepareStateTokenizerProcessorStep
 from lerobot.processor import (
     AddBatchDimensionProcessorStep,
@@ -170,26 +169,6 @@ def parse_image_transport_metadata(
     return {}
 
 
-def _prepare_openpi_uint8(raw: np.ndarray, resolution: tuple[int, int]) -> np.ndarray:
-    """Match openpi_client.image_tools: PIL bilinear, floor sizing, centered black padding."""
-    if raw.dtype == np.float32:
-        if not np.isfinite(raw).all() or np.any(raw < 0) or np.any(raw > 1):
-            raise ValueError("OpenPI float images must contain finite pixels in [0, 1]")
-        raw = (raw * 255).astype(np.uint8)
-    height, width = resolution
-    if raw.shape[:2] == resolution:
-        return raw
-    image = Image.fromarray(raw)
-    ratio = max(image.width / width, image.height / height)
-    resized_width, resized_height = int(image.width / ratio), int(image.height / ratio)
-    if min(resized_width, resized_height) < 1:
-        raise ValueError("OpenPI resize would produce an empty image dimension")
-    resized = image.resize((resized_width, resized_height), resample=Image.Resampling.BILINEAR)
-    padded = Image.new("RGB", (width, height), 0)
-    padded.paste(resized, ((width - resized_width) // 2, (height - resized_height) // 2))
-    return np.asarray(padded)
-
-
 def encode_observation_images(
     observation: dict[str, Any], plan: dict[str, ImageResizeSpec]
 ) -> tuple[dict[str, Any], int, int]:
@@ -206,7 +185,7 @@ def encode_observation_images(
             raise ValueError(f"{key}: expected an HWC RGB image, got {raw.shape}")
         raw_bytes += raw.nbytes
         if spec.mode == "openpi_uint8":
-            pixels = _prepare_openpi_uint8(raw, spec.model_resolution)
+            pixels = resize_openpi(raw, spec.model_resolution)
             data = pixels.tobytes()
             # Always mark prepared images, even when raw and model sizes match:
             # checkpoint feature sizes may otherwise trigger a second resize.

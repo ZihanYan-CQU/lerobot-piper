@@ -7,7 +7,6 @@ and DAgger entry points are unchanged. Hashing happens once per policy setup,
 before rollout control starts. Keep checkpoint directories immutable while used.
 """
 
-import hashlib
 import json
 import uuid
 from dataclasses import asdict, dataclass, replace
@@ -17,36 +16,12 @@ from pathlib import Path
 import draccus
 from huggingface_hub import snapshot_download
 
+from lerobot.common.metadata_recap import _RUNTIME_SUFFIXES, checkpoint_digest, checkpoint_files
+
 from ..shared.helpers import RemotePolicyConfig, get_logger
 from ..shared.metadata_recap import IDENTITY_METADATA_KEY
 from .policy_server_dagger import PolicyServerDagger, PolicyServerDaggerConfig
 from .policy_server_deployment import _serve_policy_server
-
-_RUNTIME_SUFFIXES = {".safetensors", ".json", ".model", ".txt", ".tiktoken"}
-
-
-def checkpoint_files(root: Path) -> dict[Path, tuple[int, int, int, int]]:
-    """Stat the weights, configs, processors and tokenizer assets in this tree."""
-    files = {}
-    for path in sorted(root.rglob("*")):
-        if path.is_file() and path.suffix in _RUNTIME_SUFFIXES:
-            stat = path.stat()
-            files[path.relative_to(root)] = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-    if not any(path.suffix == ".safetensors" for path in files):
-        raise ValueError(f"RECAP checkpoint has no safetensors weights: {root}")
-    return files
-
-
-def checkpoint_digest(root: Path, files: dict[Path, tuple[int, int, int, int]]) -> str:
-    """Hash names and file contents, independent of checkpoint location/mtime."""
-    digest = hashlib.sha256()
-    for relative_path in files:
-        file_digest = hashlib.sha256()
-        with (root / relative_path).open("rb") as stream:
-            while block := stream.read(8 * 1024 * 1024):
-                file_digest.update(block)
-        digest.update(relative_path.as_posix().encode("utf-8") + b"\0" + file_digest.digest())
-    return digest.hexdigest()
 
 
 @dataclass

@@ -18,6 +18,7 @@ from lerobot.async_inference.client.recording.rollout_recap import (
     RecapPhase,
     RecapRolloutRecorder,
 )
+from lerobot.async_inference_local.runtime.collection_recap import LocalRolloutRecorder
 from lerobot.configs import RGBEncoderConfig
 from lerobot.datasets.pyav_utils import get_codec
 from lerobot.datasets.recap.dataset import RecapDataset
@@ -28,7 +29,8 @@ from lerobot.datasets.video_utils import encode_video_frames
 from .conftest import reviewed_data
 
 
-def test_current_recorder_output_is_readable_without_schema_changes(tmp_path, protocol):
+@pytest.mark.parametrize("local", [False, True], ids=["remote", "local"])
+def test_current_recorder_output_is_readable_without_schema_changes(tmp_path, protocol, local):
     robot = SimpleNamespace(
         name="recap_test",
         observation_features={"joint.pos": float},
@@ -37,14 +39,15 @@ def test_current_recorder_output_is_readable_without_schema_changes(tmp_path, pr
         get_observation=lambda: {"joint.pos": 1.0},
     )
     config = RecapDatasetConfig(repo_id="test/recap", root=tmp_path / "recorded", use_videos=False)
-    recorder = RecapRolloutRecorder(
+    recorder_class = LocalRolloutRecorder if local else RecapRolloutRecorder
+    recorder = recorder_class(
         robot, lambda: RecapControlSample(RecapPhase.INTERVENTION, {"joint.pos": 2.0}), config
     )
     identity = {
         "schema_version": 1,
-        "identity_source": "server_checkpoint_files",
+        "identity_source": "local_checkpoint_files" if local else "server_checkpoint_files",
         "model_version": "sha256:" + "a" * 64,
-        "server_load_id": "actual-recorder",
+        ("local_load_id" if local else "server_load_id"): "actual-recorder",
         "policy_type": "pi05",
     }
     recorder.begin_rollout("pick and return home", identity, {})

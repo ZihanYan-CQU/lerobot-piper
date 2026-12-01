@@ -7,7 +7,6 @@ import numpy as np
 import pytest
 import torch
 
-from examples.mujoco_sim.tests.panda_policy import serve_panda_policy, start_workers, wait_for
 from lerobot.async_inference.client.configs.intervention import parse_intervention_client
 from lerobot.async_inference.client.interventions import HandoverRejectedError
 from lerobot.async_inference.client.recording.rollout_recap import RecapPhase
@@ -23,6 +22,7 @@ from lerobot.async_inference.server.policy_server_recap import PolicyServerRecap
 from lerobot.datasets import LeRobotDataset
 from lerobot.light.status_indicator import NullStatusIndicator
 from lerobot.utils.constants import ACTION, OBS_STATE
+from tests.async_inference.scripted_joint_policy import serve_joint_policy, start_workers, wait_for
 
 pytestmark = pytest.mark.parametrize("sim_profile", ["panda/mujoco_pair"], indirect=True)
 
@@ -144,7 +144,7 @@ def test_remote_panda_pair_handover(workflow, sim_profile, panda_model_path, tmp
         server = PolicyServerRecap(PolicyServerRecapConfig(fps=30))
         client_type, config_type = RobotClientRecap, RobotClientRecapConfig
     trace, relayed_master_samples = {}, set()
-    with serve_panda_policy(server, keys, POLICY, tmp_path, monkeypatch) as (address, checkpoint):
+    with serve_joint_policy(server, keys, POLICY, tmp_path, monkeypatch) as (address, checkpoint):
         config = config_type.from_dict(
             {
                 **profile,

@@ -14,19 +14,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from __future__ import annotations
+
 import functools
 import threading
 from collections.abc import Callable, Sequence
 from contextlib import suppress
-from typing import NotRequired, TypedDict
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 import torch
 import torch.nn.functional as F  # noqa: N812
 from tqdm import tqdm
 
-from lerobot.datasets import LeRobotDataset
 from lerobot.utils.constants import ACTION, DONE, OBS_IMAGE, REWARD
 from lerobot.utils.transition import Transition
+
+if TYPE_CHECKING:
+    from lerobot.datasets import LeRobotDataset
 
 
 class BatchTransition(TypedDict):
@@ -418,7 +422,7 @@ class ReplayBuffer:
         use_drq: bool = True,
         storage_device: str = "cpu",
         optimize_memory: bool = False,
-    ) -> "ReplayBuffer":
+    ) -> ReplayBuffer:
         """
         Convert a LeRobotDataset into a ReplayBuffer.
 
@@ -512,6 +516,8 @@ class ReplayBuffer:
         """
         Converts all transitions in this ReplayBuffer into a single LeRobotDataset object.
         """
+        from lerobot.datasets import LeRobotDataset
+
         if self.size == 0:
             raise ValueError("The replay buffer is empty. Cannot convert to a dataset.")
 

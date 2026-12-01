@@ -21,10 +21,12 @@ class DaggerRobotIO(RobotIO):
         action_keys=None,
         *,
         controller_factory=PiperDaggerController,
+        piper_controller=True,
     ):
         """Create the adapter and its synchronization state."""
         super().__init__(robot, action_keys)
-        if not self._piper:
+        self.piper_controller = piper_controller
+        if piper_controller and not self._piper:
             raise TypeError("Local DAgger currently requires piper_follower")
         self.hardware = hardware
         self.capture_lock = RLock()
@@ -56,16 +58,6 @@ class DaggerRobotIO(RobotIO):
             raise TimeoutError("Correction observation is stale")
         return values
 
-    def send(
-        self, values: np.ndarray, *, deadline: float | None = None, stop_event: Event | None = None
-    ) -> np.ndarray:
-        """Apply exactly one common filtered target to both arms."""
-        return self._send(values, deadline=deadline, planned=False, stop_event=stop_event)
-
-    def send_planned(self, values: np.ndarray) -> np.ndarray:
-        """Send reset waypoints through joint planning on both arms."""
-        return self._send(values, deadline=None, planned=True)
-
     def _send(
         self, values: np.ndarray, *, deadline: float | None, planned: bool, stop_event: Event | None = None
     ) -> np.ndarray:
@@ -75,7 +67,15 @@ class DaggerRobotIO(RobotIO):
         with self._motor_lock:
             if self._closed:
                 raise RuntimeError("DAgger hardware is disconnected")
-            sender = self.controller.send_planned_action if planned else self.controller.send_same_action
+            sender = (
+                self.controller.send_planned_action
+                if planned
+                else (
+                    self.controller.send_same_action
+                    if self.piper_controller
+                    else self.controller.send_policy_action
+                )
+            )
             self._check_send_guard(deadline, stop_event)
             applied = self._validate_pose(sender(requested))
         return np.asarray([applied[key] for key in self.action_keys], dtype=np.float32)
@@ -83,10 +83,23 @@ class DaggerRobotIO(RobotIO):
     def read_reset_poses(self, timeout_s: float) -> dict[str, dict[str, float]]:
         """Require fresh physical CAN feedback from both arms, not SDK caches."""
         with self._motor_lock:
-            return {
-                arm: self._validate_pose(pose)
-                for arm, pose in self.controller.read_reset_feedback(timeout_s).items()
-            }
+            poses = self.controller.read_reset_feedback(timeout_s)
+            expected = getattr(self.controller, "reset_feedback_sources", ("master", "follower"))
+            if set(poses) != set(expected):
+                raise ValueError(f"Reset requires measured feedback from {expected}")
+            return {arm: self._validate_pose(pose) for arm, pose in poses.items()}
+
+    def disable_correction(self):
+        """Close an independent CAN bridge immediately. Software steps use the runtime command lock."""
+        if self.piper_controller and self.controller is not None:
+            self.controller.bridge.disable()
+
+    def step_correction(self):
+        """Poll the CAN bridge or dispatch the next software teleoperator target."""
+        if self.piper_controller:
+            self.controller.assert_correction_healthy()
+        else:
+            self.controller.step_correction()
 
     def disconnect(self, *, faulted: bool) -> None:
         """Close both arms after capture has stopped; fault cleanup never homes."""
@@ -98,7 +111,10 @@ class DaggerRobotIO(RobotIO):
             if self.controller is not None:
                 try:
                     if faulted:
-                        self.controller.emergency_close()
+                        if self.piper_controller:
+                            self.controller.emergency_close()
+                        else:
+                            self.controller.stop_on_fault()
                     else:
                         self.controller.close()
                 except Exception as exc:

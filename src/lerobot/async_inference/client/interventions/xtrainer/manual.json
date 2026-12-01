@@ -1,0 +1,15 @@
+{
+  "robot": {"type": "xtrainer"},
+  "intervention": {
+    "type": "teleoperator",
+    "teleop": {"type": "xtrainer_leader"},
+    "alignment_tolerance": {
+      "left_joint1.pos": 0.035, "left_joint2.pos": 0.035, "left_joint3.pos": 0.035,
+      "left_joint4.pos": 0.035, "left_joint5.pos": 0.035, "left_joint6.pos": 0.035,
+      "left_gripper.pos": 0.03,
+      "right_joint1.pos": 0.035, "right_joint2.pos": 0.035, "right_joint3.pos": 0.035,
+      "right_joint4.pos": 0.035, "right_joint5.pos": 0.035, "right_joint6.pos": 0.035,
+      "right_gripper.pos": 0.03
+    }
+  }
+}

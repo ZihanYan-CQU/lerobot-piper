@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from lerobot.configs import FeatureType, PolicyFeature
 from lerobot.utils.constants import OBS_STATE
 
 
@@ -78,3 +79,18 @@ def validate_feature_order(actual, expected, label):
         k.removesuffix(".pos") for k in expected
     ]:
         raise ValueError(f"Robot {label} order differs from the RECAP checkpoint")
+
+
+def raw_camera_features(shapes, policy_config, rename_map):
+    """Check the complete robot camera schema against the sealed policy before rollout."""
+    features = {}
+    for key, shape in shapes.items():
+        if len(shape) != 3 or shape[2] != 3 or min(shape[:2]) < 1:
+            raise ValueError("RECAP requires HWC RGB cameras")
+        height, width, channels = shape
+        features[key] = PolicyFeature(FeatureType.VISUAL, (channels, height, width))
+    mapped = [rename_map.get(key, key) for key in features]
+    expected = policy_config.pi05.image_features.keys() - policy_config.empty_camera_keys
+    if len(set(mapped)) != len(mapped) or set(mapped) != expected:
+        raise ValueError("Robot cameras/rename_map differ from the RECAP checkpoint")
+    return features

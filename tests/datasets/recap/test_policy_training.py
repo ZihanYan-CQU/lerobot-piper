@@ -468,16 +468,23 @@ def test_cuda_policy_training_and_inference_precision_profiles(initialization, c
     torch.cuda.synchronize()
 
 
-def test_real_local_and_remote_engines_use_positive_condition_and_reanchor(trained, monkeypatch):
+def test_real_local_and_remote_engines_use_positive_condition_and_reanchor(trained, monkeypatch, tmp_path):
+    from dataclasses import fields
+
     from lerobot.async_inference.server import policy_server_conditioned_recap as remote
     from lerobot.async_inference.shared.helpers import RemotePolicyConfig
     from lerobot.async_inference.shared.image_transport import prepare_remote_observation
     from lerobot.async_inference.shared.metadata_recap import validate_policy_identity
+    from lerobot.async_inference_local.control.intervention import PositionIntervention
     from lerobot.async_inference_local.inference import engine_recap
+    from lerobot.async_inference_local.recording.correction import DaggerDatasetConfig
+    from lerobot.async_inference_local.runtime.collection_recap import load_collection_policy
+    from lerobot.async_inference_local.shared.collection_recap import LocalCollectionRecapConfig
     from lerobot.async_inference_local.shared.configs import InferenceConfig
     from lerobot.async_inference_local.shared.configs_recap import LocalRecapConfig
     from lerobot.async_inference_local.shared.types import Observation, PlanSlice, Prefix, Request
     from lerobot.policies.rtc import RTCConfig
+    from lerobot.teleoperators.xtrainer_leader import XTrainerLeaderConfig
     from tests.mocks.mock_robot import MockRobotConfig
 
     _, checkpoint, _, normalization = trained
@@ -503,7 +510,15 @@ def test_real_local_and_remote_engines_use_positive_condition_and_reanchor(train
         fps=10,
         rename_map={"observation.images.camera": "observation.images.front"},
     )
-    engine = engine_recap.LocalRecapEngine(cfg, {"x": float, "y": float, "camera": (8, 16, 3)}, ["x", "y"])
+    collection_config = LocalCollectionRecapConfig(
+        **{field.name: getattr(cfg, field.name) for field in fields(cfg)},
+        policy_kind="conditioned",
+        intervention=PositionIntervention(XTrainerLeaderConfig(), 1.0),
+        dataset=DaggerDatasetConfig(repo_id="test/conditioned", root=tmp_path / "next-round"),
+    )
+    engine = load_collection_policy(
+        collection_config, {"x": float, "y": float, "camera": (8, 16, 3)}, ["x", "y"]
+    )
     raw = {"x": 0.2, "y": 0.3, "camera": np.arange(8 * 16 * 3, dtype=np.uint8).reshape(8, 16, 3)}
     observation = Observation(1, time.monotonic(), time.monotonic(), raw)
     request = Request(1, observation, Prefix(0, ()), cfg.task, time.monotonic())
@@ -545,6 +560,19 @@ def test_real_local_and_remote_engines_use_positive_condition_and_reanchor(train
     server._configure_policy_rtc()
     identity = validate_policy_identity(server.recap_policy_identity)
     assert identity["model_version"] == Artifact.open(checkpoint, "policy_checkpoint").identity
+    assert engine.policy_identity["model_version"] == identity["model_version"]
+    assert engine.policy_identity["identity_source"] == "local_checkpoint_files"
+    # Drivers can deliver a frame at a different resolution from their advertised RGB mode.
+    changed = {**raw, "camera": raw["camera"][::2, 1::2]}
+    remote_input = prepare_remote_observation(
+        {**changed, "task": cfg.task}, features, server.policy_image_features
+    )
+    torch.testing.assert_close(
+        engine.prepare(changed, cfg.task)["observation.images.camera"],
+        remote_input["observation.images.camera"],
+        rtol=0,
+        atol=0,
+    )
     # Same raw RGB, same seed and same positive condition must agree across engines.
     batch = server.preprocessor(
         prepare_remote_observation({**raw, "task": cfg.task}, features, server.policy_image_features)
@@ -558,3 +586,12 @@ def test_real_local_and_remote_engines_use_positive_condition_and_reanchor(train
         engine_recap.LocalRecapEngine(
             replace(cfg, state_keys=["y", "x"]), {"x": float, "y": float, "camera": (8, 16, 3)}, ["x", "y"]
         )
+    for cameras in ({"camera": (8, 16, 3), "extra": (8, 16, 3)}, {"camera": (8, 16, 1)}):
+        remote_features = {"observation.state": features["observation.state"]}
+        remote_features.update(
+            {f"observation.images.{name}": {"shape": shape} for name, shape in cameras.items()}
+        )
+        with pytest.raises(ValueError, match="cameras"):
+            server._load_or_reuse_policy(replace(specs, lerobot_features=remote_features))
+        with pytest.raises(ValueError, match="cameras"):
+            engine_recap.LocalRecapEngine(cfg, {"x": float, "y": float, **cameras}, ["x", "y"])

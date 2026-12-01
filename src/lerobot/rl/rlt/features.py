@@ -272,7 +272,7 @@ class FrozenRLTFeatures:
         )
         policy = PI05Policy.from_pretrained(checkpoint, config=source, revision=revision)
         if config.rtc_prefix_steps:
-            from lerobot.async_inference.server.rtc_guidance import LightweightGuidedRTCProcessor
+            from lerobot.policies.rtc.guidance import LightweightGuidedRTCProcessor
 
             policy.rtc_processor = LightweightGuidedRTCProcessor(rtc_config)
             policy.model.rtc_processor = policy.rtc_processor

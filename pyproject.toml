@@ -412,6 +412,7 @@ lerobot = [
     "envs/*.json",
     "async_inference/client/README.md",
     "async_inference/client/interventions/*/*.json",
+    "async_inference_local/config/*.json",
     "annotations/steerable_pipeline/prompts/*.txt",
     "policies/pi05/rlinf/LICENSE",
     "policies/pi05/rlinf/README.md",

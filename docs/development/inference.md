@@ -681,7 +681,7 @@ RTC OBS SNAPSHOT obs=... continuous=True sample=... sensor_age_ms=... cache_age_
 <summary>展开单机推理：线程、观测与动作时效</summary>
 
 独立的 PI05 本地部署运行时，面向机械臂、相机和推理 GPU 位于同一台机器的场景。
-包含自主运行 Deployment 和只采集人工纠正片段的 DAgger 入口；尚不包含 RECAP 完整 rollout 录制。
+自主部署、DAgger 纠正窗口、RECAP 整轮采集和 RLT 固定窗口各有独立入口。[本地 RECAP](../advanced/recap.md#local-collection) · [本地 RLT](../advanced/rlt.md#local-rlt)
 
 本包不导入、调用或继承 `lerobot.async_inference` 的任何模块，不依赖 gRPC、
 LeRobot transport、网络端口或 pickle。两种运行时可以分别使用；通用的
@@ -694,19 +694,19 @@ LeRobot transport、网络端口或 pickle。两种运行时可以分别使用�
 ```text
 async_inference_local/
 ├── __main__.py              # python -m lerobot.async_inference_local
-├── scripts/                # deploy.py 自主运行；dagger.py 人工纠正采集
+├── scripts/                # deploy、dagger、collect_recap、deploy_recap、rlt
 ├── shared/                 # 配置、内存对象、有限长度的性能统计
-├── inference/              # 模型加载、图像准备、独立的轻量 RTC guidance
+├── inference/              # 模型加载、图像准备、直接读取内存中的动作前缀
 ├── control/                # 动作计划、Piper I/O、双臂控制与物理 CAN 接管
 ├── recording/              # 纠正片段写入 LeRobotDataset
-└── runtime/                # deployment.py 本地核心；dagger.py 接管/采集状态机
+└── runtime/                # 本地生命周期、DAgger 接管、RECAP 采集和 RLT 执行
 ```
 
 <a id="local-执行路径"></a>
 
 ### 执行路径
 
-同一进程内运行三个工作线程：
+普通 PI05 默认在同一进程内运行三个工作线程。
 
 1. 采集线程独立读取传感器，只发布最新的完整观测。每幅图像读出后立即取得一次独立所有权，
    防止后续相机采集覆盖正在推理的内容；不累积待处理观测队列。
@@ -722,7 +722,9 @@ Piper 适配将相机读取放在电机锁之外，避免等相机时占住 CAN 
 底层驱动没有独立电机/相机接口时，程序化接入其他机器人使用保守的串行 I/O；
 本节使用的 Piper 从臂注册名为 `piper_follower`。
 
-推理线程由新观测事件唤醒，始终使用最新有效观测连续重规划。
+设置 `continuous_observation=false` 时只启动推理和控制线程，预热和每次补充动作均由推理线程直接采集。采集结束后再快照动作进度，采集期间已执行的步数会反映在前缀中。复位和断开设备前会等待正在进行的读取完成。
+
+默认使用最新有效观测连续重规划。设置 `refill_threshold_steps` 可以等到剩余动作降到固定步数再重规划，正在插值的终点计入剩余步数。
 采集频率、策略动作频率和插值后的电机命令频率分别配置。
 不要把提高模型推理速度等同于可以修改训练数据对应的 `fps`。
 
@@ -730,10 +732,9 @@ Piper 适配将相机读取放在电机锁之外，避免等相机时占住 CAN 
 
 ### RTC 和输入语义
 
-- `guided` 使用本包独立的 identity-VJP 轻量实现，并把延迟、前缀长度转为编译器可用的张量输入。
-  本地 delay 根据完整推理流水线的分位数、动作频率和余量估计；不会因为去掉网络而置零。
-  保留完整的真实剩余前缀，`execution_horizon` 只控制 guidance 掩码。
-  与远端默认策略一致，实际消耗（含插值中的终点）超出条件延迟 3 步的结果会被拒收。
+- `guided` 复用策略层的轻量 guidance。推理线程在快照动作进度时开始计时，测到整块动作可用于控制为止。延迟预算取最近十次测量的分位数和快升慢降估计中的较大值，再换算为动作步并加余量。空闲超过 `latency_history_ttl_s` 后重新估计。[guidance](../../src/lerobot/policies/rtc/guidance.py) · [延迟估计](../../src/lerobot/policies/rtc/latency_tracker.py)
+- 调度器保留整段旧计划的内存引用。guided 模型最多读取 `rtc.execution_horizon` 行，条件延迟同时受实际前缀长度、引导窗口和动作块长度减一限制。
+- 默认拒收实际消耗超过条件延迟三步的 guided 块。若设置了每个动作维度的 `guided_late_action_tolerances`，则用机器人动作单位逐行比较旧计划与新块，覆盖已消耗的轨迹、插值中的终点和首个待执行动作。全部吻合才接纳。由于每次只有一个模型调用，旧计划由原快照直接提供。
 - `trained` 要求 checkpoint 的 `rtc_training_max_delay > 0`。
   `--trained_delay_steps` 默认取训练上限，要求 `0 < B <= D` 且 `2*B <= actions_per_chunk <= chunk_size`。
   逐次验证硬前缀保持不变；推理耗时或实际已提交动作超出条件前缀时丢弃该结果。
@@ -761,19 +762,15 @@ chunk 并不足以保证持续运行。应根据目标设备的稳态时延检�
 ### 性能验证
 
 `/status` 输出的样本窗口有固定上限，不逐帧写日志、不在控制线程同步 CUDA。
-统计包括整条推理耗时、观测到动作块可用、观测到该来源首次下发、动作来源年龄、
+统计包括推理开始时的观测年龄、整条推理耗时、观测到动作块可用、观测到该来源首次下发、动作来源年龄、
 电机下发耗时（含锁等待）和控制周期迟到。
 图像 resize 数值、原始模型精度和已有去噪步数不会为了展示吞吐而被静默替换。
 
-默认复用 OpenPI 精度配置和已有 PI05 编译接口。本实现没有修改公共模型中的 KV cache 或
-attention 算法，也没有开启量化或减少去噪步数。它们需要在目标 4090 上独立评测；
-GPU 编译、显存峰值、真实摄像头/CAN 时序和机械臂任务成功率不由 CPU 模拟测试证明。
+直接使用 CLI 时默认使用 OpenPI 精度配置。随包的 Piper 双相机配置显式采用远端 JSON 的 LeRobot 精度档位。生产模型的编译耗时、稳态延迟、显存峰值和 CAN 下发时序需要在部署设备上测量。
 
-回归测试位于仓库的 `tests/async_inference_local`，包括数值对照、并发取消、
-动作衔接、分阶段夹爪复位、图像所有权与时效、超时、配置、保存后重载的真实 PI05 处理器，
-复位期间的命令响应、错误日志阻塞，以及在阻断远端模块时导入 CLI/PI05 的隔离检查。
-模型权重计算和硬件 I/O 在这些测试中使用替身；DAgger 另外使用真实数据集写入器，
-验证双相机图片／视频保存、关闭和续录。
+RTC 数值回归使用同一份小型 PI05 权重、图像和随机种子，在 CPU 和 CUDA 上逐行比较本地与远端的首块和续接动作。RLT 回归从小型 Stage 1 加载特征，记录模拟驱动实际下发的动作，在线更新后保存、恢复并运行 actor。[RTC 数值对照](../../tests/async_inference/test_local_rtc_parity.py) · [RLT 采集与恢复](../../tests/async_inference_local/test_rlt.py)
+
+本地控制测试覆盖并发取消、动作衔接、分阶段夹爪复位、图像时效以及五个入口的依赖隔离。DAgger 和 RECAP 使用真实数据集写入器检验录制与续录，RECAP 离线读取器还会校验成功／失败结果、动作来源和有效性。硬件 I/O 使用模拟驱动。[本地控制与采集测试](../../tests/async_inference_local) · [RECAP 数据兼容性](../../tests/datasets/recap/test_capture_compatibility.py)
 
 ```bash
 uv run --locked --extra test --extra pi --extra piper --extra intelrealsense --extra dataset \
@@ -781,7 +778,7 @@ uv run --locked --extra test --extra pi --extra piper --extra intelrealsense --e
 ```
 
 DAgger 使用同一个进程内推理核心：模型始终由一个推理线程持有，接管和复位会撤销旧动作代际，
-接管期间返回的推理结果不会下发。硬件接管、采集和状态机均在本包内实现，不调用远端部署代码。
+接管期间返回的推理结果不会下发。本地状态机管理接管与采集。两种部署使用相同的 Piper CAN 桥和交接控制器，软件位置示教器与双 Panda 也复用各自的控制器。
 自主阶段主从两臂接收相同的平滑后控制命令；人工阶段关闭计算机动作流，由物理主臂的 CAN
 控制帧直接驱动从臂，不经过 GPU 或 Python 动作插值。SocketCAN 的本机回环帧不会进入接管桥。
 

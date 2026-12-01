@@ -6,6 +6,7 @@ import copy
 import hashlib
 import os
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from threading import RLock
@@ -420,7 +421,9 @@ class FixedWindowReplayBuffer:
             self._position, self._rng = state["position"], rng
             self._episode_cache = None
 
-    def save(self, path: str | Path) -> None:
+    @contextmanager
+    def staged_save(self, path: str | Path):
+        """Flush a private snapshot beside its destination for later atomic publication."""
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor, name = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
@@ -429,9 +432,13 @@ class FixedWindowReplayBuffer:
                 torch.save(self.state_dict(), stream)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(name, path)
+            yield Path(name)
         finally:
             Path(name).unlink(missing_ok=True)
+
+    def save(self, path: str | Path) -> None:
+        with self.staged_save(path) as staged:
+            staged.replace(path)
 
     @classmethod
     def load(cls, path: str | Path, config: RLTActorConfig, *, device: str = "cpu"):

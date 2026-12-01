@@ -16,12 +16,14 @@ from lerobot.async_inference_local.shared.configs import InferenceConfig
 from lerobot.async_inference_local.shared.dagger_configs import LocalDaggerConfig
 from lerobot.async_inference_local.shared.types import ActionChunk, Prediction
 from lerobot.light import NullStatusIndicator
+from lerobot.robots.piper_follower import PIPERFollowerConfig
 from lerobot.utils.constants import ACTION, OBS_STR
 from lerobot.utils.feature_utils import hw_to_dataset_features
 
 
 class Robot:
     name = "piper_follower"
+    gripper_action_keys = ("gripper.pos",)
     action_features = dict.fromkeys(PIPER_ACTION_KEYS, float)
     observation_features = action_features
 
@@ -181,7 +183,7 @@ class Engine:
 
 def config(**overrides):
     values = {
-        "robot": SimpleNamespace(type="piper_follower"),
+        "robot": PIPERFollowerConfig(cameras={}),
         "pretrained_name_or_path": "unused",
         "task": "pick cube",
         "inference": InferenceConfig(device="cpu", compile_model=False, warmup_runs=0),

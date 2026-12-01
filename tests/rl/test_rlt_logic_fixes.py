@@ -334,9 +334,7 @@ def test_failure_arriving_during_prefix_stops_at_the_next_policy_tick():
 def test_completed_response_checks_arrival_budget_before_unsent_prefix(monkeypatch, arrival_offset):
     owner, _, _ = planner()
     clock, sent = [10.0], []
-    monkeypatch.setattr(
-        "lerobot.async_inference.client.runtime.rlt.time", SimpleNamespace(monotonic=lambda: clock[0])
-    )
+    monkeypatch.setattr("lerobot.rl.rlt.execution.time", SimpleNamespace(monotonic=lambda: clock[0]))
     budget = 3 / 50 - 0.005
 
     def exchange(request):
@@ -378,9 +376,7 @@ def test_response_arriving_during_prefix_stops_at_next_tick_without_losing_termi
 ):
     owner, _, replay = planner()
     clock, sent, pending = [10.0], [], {}
-    monkeypatch.setattr(
-        "lerobot.async_inference.client.runtime.rlt.time", SimpleNamespace(monotonic=lambda: clock[0])
-    )
+    monkeypatch.setattr("lerobot.rl.rlt.execution.time", SimpleNamespace(monotonic=lambda: clock[0]))
     scheduler = immediate_scheduler(owner.process, fps=50)
     submit = scheduler.pool.submit
 
@@ -450,7 +446,7 @@ def test_inflight_cold_request_is_bounded_by_sensor_deadline():
 def test_cold_deadline_includes_sensor_age_and_inference_time(monkeypatch, delay, expired):
     owner, _, _ = planner()
     clock, sent = [10.0], []
-    monkeypatch.setattr("lerobot.async_inference.client.runtime.rlt.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("lerobot.rl.rlt.execution.time", SimpleNamespace(monotonic=lambda: clock[0]))
 
     def exchange(request):
         if request.window == 0:

@@ -83,6 +83,7 @@ def register_builtin_robot_configs() -> None:
         rebot_b601_follower,
         so_follower,
         unitree_g1,
+        xtrainer,
     )
 
 

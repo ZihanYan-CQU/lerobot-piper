@@ -35,6 +35,7 @@ def _run_isolated(script: str, *args: str) -> None:
         (
             "lerobot.async_inference_local.scripts.deploy",
             "lerobot.async_inference_local.scripts.dagger",
+            "lerobot.async_inference_local.scripts.rlt",
         ),
         ("lerobot.scripts.lerobot_train", "lerobot.datasets.factory"),
     ],
@@ -137,6 +138,7 @@ for name in (
     'lerobot.policies.pi05.rlinf.recap.policy_checkpoint',
     'lerobot.policies.pi05.rlinf.recap.inference',
     'lerobot.async_inference_local.scripts.deploy_recap',
+    'lerobot.async_inference_local.scripts.collect_recap',
     'lerobot.async_inference.server.policy_server_conditioned_recap',
 ):
     importlib.import_module(name)
@@ -164,6 +166,7 @@ class BlockRemote(importlib.abc.MetaPathFinder):
             raise AssertionError('Local RECAP imported the remote runtime: ' + fullname)
 sys.meta_path.insert(0, BlockRemote())
 import lerobot.async_inference_local.scripts.deploy_recap
+import lerobot.async_inference_local.scripts.collect_recap
 assert not any(n.startswith('lerobot.async_inference.') for n in sys.modules)
 """
     )

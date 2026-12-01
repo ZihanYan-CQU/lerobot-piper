@@ -1,0 +1,43 @@
+{
+  "robot": {
+    "type": "piper_follower",
+    "cameras": {
+      "top": {
+        "type": "opencv",
+        "index_or_path": "/dev/video_top",
+        "width": 640,
+        "height": 480,
+        "fps": 30,
+        "rotation": 0
+      },
+      "wrist": {
+        "type": "opencv",
+        "index_or_path": "/dev/video_wrist",
+        "width": 640,
+        "height": 480,
+        "fps": 30,
+        "rotation": 180
+      }
+    },
+    "teleop_joint_alpha": 1.0,
+    "teleop_gripper_alpha": 1.0
+  },
+  "pretrained_name_or_path": "/absolute/path/to/pretrained_model",
+  "task": "Place the block on the shape-matching board.",
+  "fps": 30,
+  "interpolation_multiplier": 2,
+  "reset_gripper_open_position": 0.07,
+  "inference": {
+    "device": "cuda:0",
+    "image_mode": "lerobot_float32",
+    "precision_profile": "checkpoint",
+    "compile_model": true,
+    "compile_mode": "max-autotune"
+  },
+  "rlt": {
+    "execution_horizon": 10,
+    "prefix_steps": 3,
+    "reward_provider": "manual",
+    "replay_dir": "outputs/local_rlt_replay"
+  }
+}

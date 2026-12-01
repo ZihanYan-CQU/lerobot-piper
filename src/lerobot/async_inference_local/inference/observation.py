@@ -4,44 +4,23 @@ from __future__ import annotations
 
 import numpy as np
 import torch
-from PIL import Image
 
-from lerobot.utils.constants import OBS_STATE
-
-
-def resize_openpi(image: np.ndarray, resolution: tuple[int, int]) -> np.ndarray:
-    """Match OpenPI PIL bilinear resizing and centered uint8 padding."""
-    if image.dtype == np.float32:
-        if not np.isfinite(image).all() or np.any(image < 0) or np.any(image > 1):
-            raise ValueError("Float camera images must be finite and in [0, 1]")
-        image = (image * 255).astype(np.uint8)
-    if image.dtype != np.uint8 or image.ndim != 3 or image.shape[-1] != 3 or min(image.shape[:2]) < 1:
-        raise ValueError("Camera images must be HWC RGB uint8 or float32")
-    if image.shape[:2] == resolution:
-        return image
-    height, width = resolution
-    source = Image.fromarray(image)
-    ratio = max(source.width / width, source.height / height)
-    size = (int(source.width / ratio), int(source.height / ratio))
-    if min(size) < 1:
-        raise ValueError("Image aspect ratio produces an empty resized dimension")
-    resized = source.resize(size, Image.Resampling.BILINEAR)
-    canvas = Image.new("RGB", (width, height), 0)
-    canvas.paste(resized, ((width - size[0]) // 2, (height - size[1]) // 2))
-    return np.asarray(canvas)
+from lerobot.policies.common.vla_utils import resize_openpi
+from lerobot.utils.constants import OBS_STATE, OBS_STR
+from lerobot.utils.feature_utils import hw_to_dataset_features
 
 
 class ObservationPreparer:
     """Prepare images once and leave state tokenization on the CPU."""
 
-    def __init__(self, config, policy_config, observation_features: dict):
+    def __init__(self, config, policy_config, observation_features: dict, *, raw_image_features=None):
         """Resolve camera mapping, state order and reusable input staging buffers."""
         self.mode = config.inference.image_mode
         self.device = torch.device(config.inference.device)
         self.resolution = tuple(policy_config.image_resolution)
-        self.state_keys = config.state_keys or [
-            key for key, value in observation_features.items() if value is float
-        ]
+        self.state_keys = config.state_keys or hw_to_dataset_features(
+            observation_features, OBS_STR, use_video=False
+        ).get(OBS_STATE, {}).get("names", [])
         if any(key not in observation_features for key in self.state_keys):
             raise ValueError("state_keys contains an unknown robot feature")
         expected_state = policy_config.input_features.get(OBS_STATE)
@@ -53,7 +32,12 @@ class ObservationPreparer:
                 source = f"observation.images.{key}"
                 destination = config.rename_map.get(source, source)
                 if destination in policy_config.image_features:
-                    self.images[key] = (source, policy_config.image_features[destination])
+                    feature = (
+                        policy_config.image_features[destination]
+                        if raw_image_features is None
+                        else raw_image_features[source]
+                    )
+                    self.images[key] = (source, feature)
         mapped = {config.rename_map.get(source, source) for source, _ in self.images.values()}
         if len(mapped) != len(self.images):
             raise ValueError("Multiple robot cameras map to the same checkpoint image feature")
@@ -102,9 +86,10 @@ class ObservationPreparer:
                     raise ValueError("Float camera images must be finite and in [0, 1]")
                 # Preserve the previous float32 preparation's integer resize rounding.
                 image = torch.tensor(raw).permute(2, 0, 1).unsqueeze(0)
-                image = torch.nn.functional.interpolate(
-                    image, size=feature.shape[1:], mode="bilinear", align_corners=False
-                )
+                if image.shape[-2:] != feature.shape[1:]:
+                    image = torch.nn.functional.interpolate(
+                        image, size=feature.shape[1:], mode="bilinear", align_corners=False
+                    )
                 if image.dtype == torch.uint8:
                     image = image.float().div_(255)
                 # The saved processor must see checkpoint feature dimensions.

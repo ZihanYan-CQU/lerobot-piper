@@ -5,10 +5,13 @@ import pytest
 
 from lerobot.async_inference_local.runtime.deployment import LocalDeployment, State
 from lerobot.async_inference_local.shared.configs import InferenceConfig, LocalDeploymentConfig
+from lerobot.robots.piper_follower import PIPERFollowerConfig
+from lerobot.robots.xtrainer import XTrainerConfig
 
 
 class GraspingRobot:
     name = "fake"
+    gripper_action_keys = ("gripper.pos",)
     action_features = {"joint.pos": float, "gripper.pos": float}
     observation_features = action_features
 
@@ -47,7 +50,7 @@ class GraspingRobot:
 def setup_reset(**overrides):
     robot = GraspingRobot()
     values = {
-        "robot": SimpleNamespace(type="piper_follower"),
+        "robot": PIPERFollowerConfig(cameras={}),
         "pretrained_name_or_path": "unused",
         "task": "pick",
         "inference": InferenceConfig(device="cpu", compile_model=False, warmup_runs=0),
@@ -165,3 +168,65 @@ def test_disabling_open_restores_explicit_gripper_target():
         assert robot.pose == pytest.approx({"joint.pos": 0.1, "gripper.pos": 0.04})
     finally:
         runtime.stop()
+
+
+def test_two_grippers_use_driver_names_and_units_and_release_after_arm_arrival():
+    class TwoGrippers:
+        gripper_action_keys = ("finger_left", "finger_right")
+        action_features = dict.fromkeys(("arm", *gripper_action_keys), float)
+        observation_features = action_features
+
+        def __init__(self):
+            self.pose = dict.fromkeys(self.action_features, 0.0)
+            self.commands = []
+
+        def get_observation(self):
+            return self.pose.copy()
+
+        def send_action(self, action):
+            self.commands.append(action.copy())
+            self.pose.update(action)
+            return action
+
+        def connect(self):
+            pass
+
+        def disconnect(self):
+            pass
+
+    robot = TwoGrippers()
+
+    def config(opening):
+        return LocalDeploymentConfig(
+            robot=XTrainerConfig(),
+            task="pick",
+            pretrained_name_or_path="unused",
+            reset_gripper_open_position=opening,
+            reset_duration_s=0,
+            reset_settle_s=0,
+        )
+
+    with pytest.raises(ValueError, match="normalized"):
+        config(1.1)
+    runtime = LocalDeployment(
+        config(0.9), robot, engine_factory=lambda *args: SimpleNamespace(warmup=lambda *args: [])
+    )
+    try:
+        runtime.start()
+        robot.pose.update(arm=0.4, finger_left=0.1, finger_right=0.2)
+        runtime.reset()
+        assert robot.commands[0] == pytest.approx({"arm": 0.0, "finger_left": 0.1, "finger_right": 0.2})
+        assert robot.commands[-1] == pytest.approx({"arm": 0.0, "finger_left": 0.9, "finger_right": 0.9})
+    finally:
+        runtime.stop()
+
+
+@pytest.mark.parametrize("declared_grippers", [(), ("unknown",)])
+def test_invalid_gripper_declaration_is_rejected_before_connection(declared_grippers):
+    robot = GraspingRobot()
+    robot.gripper_action_keys = declared_grippers
+    cfg = LocalDeploymentConfig(
+        robot=PIPERFollowerConfig(cameras={}), task="pick", pretrained_name_or_path="unused"
+    )
+    with pytest.raises(ValueError, match="gripper_action_keys"):
+        LocalDeployment(cfg, robot)

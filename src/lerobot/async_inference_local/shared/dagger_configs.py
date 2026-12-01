@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 
 from lerobot.light import StatusIndicatorConfig
 
+from ..control.intervention import LocalIntervention, PiperIntervention
 from ..control.piper_dagger import PiperDaggerHardwareConfig
 from ..recording.correction import DaggerDatasetConfig
 from .configs import LocalDeploymentConfig
@@ -16,6 +17,7 @@ class LocalDaggerConfig(LocalDeploymentConfig):
     """Keep model settings shared with local deployment and capture settings separate."""
 
     hardware: PiperDaggerHardwareConfig = field(default_factory=PiperDaggerHardwareConfig)
+    intervention: LocalIntervention = field(default_factory=PiperIntervention)
     dataset: DaggerDatasetConfig = field(default_factory=DaggerDatasetConfig)
     input_device: str = "keyboard"
     advance_key: str = "right"
@@ -31,11 +33,7 @@ class LocalDaggerConfig(LocalDeploymentConfig):
     def __post_init__(self) -> None:
         """Validate hardware routing and resolve recording fps before opening devices."""
         super().__post_init__()
-        if getattr(self.robot, "type", None) != "piper_follower":
-            raise ValueError("Local DAgger currently requires robot.type=piper_follower")
-        # The current common Piper driver creates its bus with this fixed channel.
-        if self.hardware.follower_can_name != "can_follower":
-            raise ValueError("The current Piper follower driver uses can_follower")
+        self.intervention.validate_robot(self)
         if self.dataset.fps == 0:
             if not float(self.fps).is_integer():
                 raise ValueError("Set an integer dataset.fps when policy fps is fractional")

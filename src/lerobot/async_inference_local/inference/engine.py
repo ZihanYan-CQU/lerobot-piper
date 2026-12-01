@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import logging
-import math
 import time
 
 import numpy as np
@@ -12,18 +11,19 @@ import torch
 
 from lerobot.configs import FeatureType, NormalizationMode
 from lerobot.policies.factory import get_policy_class, make_pre_post_processors
+from lerobot.policies.rtc import reanchor_relative_rtc_prefix
+from lerobot.policies.rtc.guidance import LightweightGuidedRTCProcessor
+from lerobot.policies.rtc.latency_tracker import guided_delay_steps
 from lerobot.processor import (
     NormalizerProcessorStep,
     RelativeActionsProcessorStep,
     TransitionKey,
     create_transition,
-    to_relative_actions,
 )
 
 from ..shared.configs import LocalDeploymentConfig
 from ..shared.types import ActionChunk, Observation, PlanSlice, Prediction, Prefix, Request
 from .observation import ObservationPreparer
-from .rtc import LocalGuidedRTCProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -68,11 +68,16 @@ class LocalPolicyEngine:
             self.trained_delay = config.trained_delay_steps or maximum
             if not 0 < self.trained_delay <= maximum or 2 * self.trained_delay > config.actions_per_chunk:
                 raise ValueError("Trained RTC requires 0 < delay <= checkpoint maximum and 2*delay <= chunk")
+            if (
+                config.refill_threshold_steps is not None
+                and config.refill_threshold_steps < self.trained_delay
+            ):
+                raise ValueError("refill_threshold_steps must cover the trained RTC delay")
         policy_config.rtc_config = copy.deepcopy(config.rtc)
         self.policy = policy_class.from_pretrained(config.pretrained_name_or_path, config=policy_config)
         self.policy.eval()
         if config.rtc.mode == "guided":
-            guidance = LocalGuidedRTCProcessor(policy_config.rtc_config)
+            guidance = LightweightGuidedRTCProcessor(policy_config.rtc_config)
             self.policy.rtc_processor = guidance
             self.policy.model.rtc_processor = guidance
 
@@ -129,22 +134,22 @@ class LocalPolicyEngine:
         if self.policy.rtc_processor is not None:
             self.policy.rtc_processor.reset_tracker()
 
-    def _model_prefix(self, prefix: Prefix) -> torch.Tensor | None:
-        if not len(prefix):
+    def _model_prefix(self, prefix: Prefix, length: int | None = None) -> torch.Tensor | None:
+        if not len(prefix) or length == 0:
             return None
+        if self.relative is None and self.config.rtc.mode == "guided":
+            return prefix.tensor("model")[:length]
+        absolute = prefix.tensor("absolute")[:length]
         if self.relative is None:
-            return prefix.tensor("model")
+            if self.prefix_normalizer is None:
+                return absolute
+            return self.prefix_normalizer(create_transition(action=absolute))[TransitionKey.ACTION]
         state = self.relative.get_cached_state()
         if state is None:
             raise RuntimeError("Relative actions require the current observation's raw state")
-        absolute = prefix.tensor("absolute")
-        relative = to_relative_actions(
-            absolute, state.to(self.device), self.relative._build_mask(absolute.shape[-1])
+        return reanchor_relative_rtc_prefix(
+            absolute, state, self.relative, self.prefix_normalizer, self.device, processing_device=self.device
         )
-        transition = create_transition(action=relative)
-        if self.prefix_normalizer is not None:
-            transition = self.prefix_normalizer(transition)
-        return transition[TransitionKey.ACTION]
 
     @torch.no_grad()
     def predict(self, request: Request, latency_s: float) -> Prediction:
@@ -153,15 +158,19 @@ class LocalPolicyEngine:
         if self.device.type == "cuda" and self.config.inference.compile_model:
             torch.compiler.cudagraph_mark_step_begin()
         batch = self.preprocessor(self.prepare(request.observation.values, request.task))
-        previous = self._model_prefix(request.prefix)
+        prefix_length = len(request.prefix)
         if self.config.rtc.mode == "trained":
-            delay = min(self.trained_delay, len(request.prefix))
+            delay = min(self.trained_delay, prefix_length)
         else:
-            delay = min(
-                math.ceil(latency_s * self.config.fps) + self.config.latency_margin_steps,
-                len(request.prefix),
-                self.config.actions_per_chunk - 1,
+            prefix_length = min(prefix_length, self.config.rtc.execution_horizon)
+            delay = guided_delay_steps(
+                latency_s,
+                time_per_step=1 / self.config.fps,
+                margin_steps=self.config.latency_margin_steps,
+                prefix_length=prefix_length,
+                chunk_size=self.config.actions_per_chunk,
             )
+        previous = self._model_prefix(request.prefix, prefix_length)
         result = self.policy.predict_action_chunk(batch, inference_delay=delay, prev_chunk_left_over=previous)
         if result.ndim != 3 or result.shape[0] != 1 or result.shape[1] < self.config.actions_per_chunk:
             raise ValueError("PI05 must return a complete [1, horizon, action_dim] action chunk")
@@ -180,7 +189,7 @@ class LocalPolicyEngine:
         ):
             raise ValueError("Trained RTC changed its committed hard prefix")
         cpu.setflags(write=False)
-        chunk = ActionChunk(model, absolute, cpu, request.observation.source_at)
+        chunk = ActionChunk(model, absolute, cpu, request.observation.source_at, request.observation.sequence)
         return Prediction(chunk, delay, time.monotonic() - started)
 
     def warmup(self, observation: Observation, cancelled) -> list[float]:

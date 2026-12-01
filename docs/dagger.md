@@ -399,24 +399,17 @@ trained 调度不使用 guided 的 `chunk_size_threshold`、`adaptive_rtt_trigge
 所有命令从仓库根目录运行。下方 extra 与本地部署一致；按训练相机配置添加 `--robot.cameras`，默认硬件使用 `can_follower` 与三相机 `/dev/video_top`、`/dev/video_wrist`、`/dev/video_down`。本页没有远端服务和 SSH 步骤。
 
 DAgger 使用同一个进程内推理核心：模型始终由一个推理线程持有，接管和复位会撤销旧动作代际，
-接管期间返回的推理结果不会下发。硬件接管、采集和状态机均在本包内实现，不调用远端部署代码。
+接管期间返回的推理结果不会下发。采集和状态机位于本地包。Piper 的 CAN 桥、位置示教器和双 Panda 的交接逻辑由两种部署共用。
 自主阶段主从两臂接收相同的平滑后控制命令；人工阶段关闭计算机动作流，由物理主臂的 CAN
 控制帧直接驱动从臂，不经过 GPU 或 Python 动作插值。SocketCAN 的本机回环帧不会进入接管桥。
 
-先执行 `uv sync --locked --inexact --extra pi05-server --extra piper-client`，为本地推理和 DAgger 数据写入补齐依赖。
+先执行 `uv sync --locked --inexact --extra pi --extra piper --extra dataset`，为本地推理和 DAgger 数据写入补齐依赖。
 
 ```bash
 uv run --no-sync python -m lerobot.async_inference_local.scripts.dagger \
-  --robot.type=piper_follower \
+  --config_path=src/lerobot/async_inference_local/config/piper_pi05.json \
   --pretrained_name_or_path=/absolute/path/to/pretrained_model \
   --task="pick up the object" \
-  --inference.device=cuda:0 \
-  --inference.precision_profile=openpi \
-  --inference.compile_model=true \
-  --rtc.mode=guided \
-  --rtc.execution_horizon=20 \
-  --actions_per_chunk=50 \
-  --fps=30 \
   --hardware.master_can_name=can_master \
   --hardware.follower_can_name=can_follower \
   --dataset.repo_id=your_name/local_dagger_corrections \
@@ -425,6 +418,18 @@ uv run --no-sync python -m lerobot.async_inference_local.scripts.dagger \
   --num_episodes=50 \
   --input_device=keyboard
 ```
+
+默认接管为 `piper`，现有 `--hardware.*` 参数继续选择主从 CAN。使用位置示教器可指定 `--intervention.type=teleoperator`、`--intervention.teleop.type` 和各动作维度的 `--intervention.alignment_tolerance`。机械臂类型和示教器类型必须配对。例如在安装 XTrainer 对应驱动后，可直接读取只包含 robot 和 intervention 的接管配置。
+
+```bash
+uv run --no-sync python -m lerobot.async_inference_local.scripts.dagger \
+  --config_path=src/lerobot/async_inference/client/interventions/xtrainer/manual.json \
+  --pretrained_name_or_path=/absolute/path/to/xtrainer_pi05 --task="pick up the object" \
+  --dataset.repo_id=your_name/xtrainer_corrections --dataset.root=/data/xtrainer_corrections \
+  --input_device=prompt
+```
+
+`mujoco_panda_pair` 使用两台仿真 Panda 的实际位置完成交接。接管期间的软件示教会把新示教目标发送给从臂，采集线程独立记录已经下发的专家目标。Piper 的物理接管继续使用独立 CAN 桥。
 
 checkpoint、相机名称/分辨率和 `fps` 的要求与[本地部署](deployment.md#local)相同。
 `hardware.follower_can_name` 必须为现有 Piper 驱动固定使用的 `can_follower`；

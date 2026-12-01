@@ -18,16 +18,18 @@ class Command:
     step: int
     final: bool
     source_at: float
+    source_sequence: int = -1
 
 
 class ActionSchedule:
     """Keep a mutable future chunk and one committed interpolation endpoint."""
 
-    def __init__(self, multiplier: int):
+    def __init__(self, multiplier: int, *, late_tolerances: np.ndarray | None = None):
         """Create an empty schedule at the requested interpolation multiplier."""
         if multiplier < 1:
             raise ValueError("Interpolation multiplier must be positive")
         self.multiplier = multiplier
+        self._late_tolerances = late_tolerances
         self.last_sent: np.ndarray | None = None
         self.clear()
 
@@ -71,15 +73,26 @@ class ActionSchedule:
         offset = self.next_mutable_step - prefix.start_step
         if offset < 0 or offset >= len(chunk):
             return False
-        # Count the immutable interpolation endpoint as consumed. Guided RTC
-        # retains the remote deployment's three-step slack, but cannot splice a
-        # result beyond that conditioning budget without an overlap check.
-        slack = 0 if trained else 3
-        if len(prefix) and offset > delay + slack:
-            return False
+        if len(prefix) and offset > delay:
+            if trained:
+                return False
+            if offset > delay + 3 and not self._late_overlap_matches(prefix, chunk, offset):
+                return False
         self._chunk = chunk
         self._index = offset
         return True
+
+    def _late_overlap_matches(self, prefix: Prefix, chunk: ActionChunk, offset: int) -> bool:
+        # The sole producer still owns the exact plan it sampled. Every endpoint
+        # frozen since that snapshot came from these buffers, including one
+        # currently being interpolated. No command-history cache is necessary.
+        if self._late_tolerances is None or offset > len(prefix):
+            return False
+        old = prefix.cpu()
+        consumed_match = np.all(np.abs(chunk.cpu[:offset] - old[:offset]) <= self._late_tolerances)
+        # At the end of the old plan, compare the first new endpoint to the last held one.
+        next_old = old[min(offset, len(old) - 1)]
+        return bool(consumed_match and np.all(np.abs(chunk.cpu[offset] - next_old) <= self._late_tolerances))
 
     def command(self) -> Command | None:
         """Reserve the next endpoint and return its next interpolation tick."""
@@ -96,7 +109,7 @@ class ActionSchedule:
         final = self._substep + 1 == self.multiplier
         fraction = (self._substep + 1) / self.multiplier
         values = target if final else self._origin + fraction * (target - self._origin)
-        return Command(values, self.completed_step + 1, final, row.chunk.source_at)
+        return Command(values, self.completed_step + 1, final, row.chunk.source_at, row.chunk.source_sequence)
 
     def acknowledge(self, command: Command, applied: np.ndarray) -> None:
         """Advance progress only after the corresponding motor write succeeds."""

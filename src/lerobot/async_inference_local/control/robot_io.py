@@ -5,10 +5,13 @@ from __future__ import annotations
 import logging
 import math
 import time
+from contextlib import AbstractContextManager, nullcontext
 from threading import Event, Lock
 from typing import Any
 
 import numpy as np
+
+from lerobot.robots.utils import read_measured_action_pose
 
 logger = logging.getLogger(__name__)
 
@@ -16,14 +19,23 @@ logger = logging.getLogger(__name__)
 class RobotIO:
     """Serialize motor access while keeping Piper camera acquisition independent."""
 
-    def __init__(self, robot: Any, action_keys: list[str] | None = None):
+    def __init__(
+        self,
+        robot: Any,
+        action_keys: list[str] | None = None,
+        *,
+        require_applied: bool = False,
+        dispatch_lock: AbstractContextManager | None = None,
+    ):
         """Validate action ordering and select the hardware I/O strategy."""
         self.robot = robot
+        self.require_applied = require_applied
         available = list(robot.action_features)
         self.action_keys = action_keys or available
         if set(self.action_keys) != set(available) or len(self.action_keys) != len(available):
             raise ValueError("action_keys must list every robot action feature exactly once")
         self._motor_lock = Lock()
+        self._dispatch_lock = dispatch_lock if dispatch_lock is not None else nullcontext()
         self._piper = getattr(robot, "name", None) == "piper_follower"
         self._untimestamped_cameras: set[str] = set()
         self._timestamped_robot = callable(getattr(robot, "get_observation_with_timestamps", None))
@@ -38,12 +50,10 @@ class RobotIO:
             raise ValueError("Robot returned non-finite joint positions")
         return result
 
-    def read_pose(self) -> dict[str, float]:
+    def read_pose(self, observation: dict | None = None) -> dict[str, float]:
         """Read finite joint positions using the driver's position interface when available."""
-        with self._motor_lock:
-            read_positions = getattr(self.robot, "read_joint_positions", None)
-            values = read_positions() if callable(read_positions) else self.robot.get_observation()
-            return self._validate_pose(values)
+        positions = read_measured_action_pose(self.robot, observation, read_lock=self._motor_lock)
+        return {key: positions[key] for key in self.action_keys}
 
     def read_reset_poses(self, timeout_s: float) -> dict[str, dict[str, float]]:
         """Read the feedback that must settle before a reset releases the gripper."""
@@ -113,9 +123,9 @@ class RobotIO:
         """Apply one finite CPU command and return the driver-reported target."""
         return self._send(values, deadline=deadline, planned=False, stop_event=stop_event)
 
-    def send_planned(self, values: np.ndarray) -> np.ndarray:
+    def send_planned(self, values: np.ndarray, *, stop_event: Event | None = None) -> np.ndarray:
         """Use the robot's planned positioning entrypoint for reset waypoints."""
-        return self._send(values, deadline=None, planned=True)
+        return self._send(values, deadline=None, planned=True, stop_event=stop_event)
 
     @staticmethod
     def _check_send_guard(deadline: float | None, stop_event: Event | None) -> None:
@@ -131,12 +141,15 @@ class RobotIO:
         if values.shape != (len(self.action_keys),) or not np.isfinite(values).all():
             raise ValueError("Invalid robot command shape or values")
         requested = dict(zip(self.action_keys, map(float, values), strict=True))
-        with self._motor_lock:
+        # A generation can be revoked while a queued write is waiting for a sensor.
+        with self._motor_lock, self._dispatch_lock:
             sender = getattr(self.robot, "send_action_planned", None) if planned else None
             if not callable(sender):
                 sender = self.robot.send_action
             self._check_send_guard(deadline, stop_event)
             applied = sender(requested)
+        if self.require_applied and not planned and applied is None:
+            raise ValueError("Robot must report its actual sent command for this rollout")
         applied = requested if applied is None else self._validate_pose(applied)
         return np.asarray([applied[key] for key in self.action_keys], dtype=np.float32)
 

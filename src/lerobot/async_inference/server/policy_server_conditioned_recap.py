@@ -10,11 +10,11 @@ from datetime import UTC, datetime
 
 import draccus
 
-from lerobot.configs import FeatureType, PolicyFeature
 from lerobot.datasets.recap.snapshot import load_json
 from lerobot.policies.pi05.rlinf.recap.inference import (
     RecapInferencePolicy,
     RecapObservationAdapter,
+    raw_camera_features,
     validate_feature_order,
 )
 from lerobot.policies.pi05.rlinf.recap.policy_checkpoint import load_policy_checkpoint
@@ -74,18 +74,15 @@ class PolicyServerConditionedRecap(PolicyServerRecap):
             normalization["state_feature_names"],
             "state",
         )
-        image_features = {}
-        for key, feature in policy_specs.lerobot_features.items():
-            if key.startswith("observation.images."):
-                h, w, c = feature["shape"]
-                if c != 3 or h < 1 or w < 1:
-                    raise ValueError("RECAP requires HWC RGB cameras")
-                image_features[key] = PolicyFeature(FeatureType.VISUAL, (c, h, w))
-        mapped = [policy_specs.rename_map.get(k, k) for k in image_features]
-        expected = policy.config.pi05.image_features.keys() - policy.config.empty_camera_keys
-        if len(set(mapped)) != len(mapped) or set(mapped) != expected:
-            raise ValueError("Robot cameras/rename_map differ from the RECAP checkpoint")
-        self._recap_raw_image_features = image_features
+        self._recap_raw_image_features = raw_camera_features(
+            {
+                key: feature["shape"]
+                for key, feature in policy_specs.lerobot_features.items()
+                if key.startswith("observation.images.")
+            },
+            policy.config,
+            policy_specs.rename_map,
+        )
         self._recap_normalization = normalization
         self._recap_artifact = artifact
         self.device, self.policy_type = policy_specs.device, policy_specs.policy_type

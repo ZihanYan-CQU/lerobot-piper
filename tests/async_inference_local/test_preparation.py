@@ -8,7 +8,7 @@ from PIL import Image
 from lerobot.async_inference_local.inference.observation import ObservationPreparer, resize_openpi
 from lerobot.async_inference_local.inference.rtc import LocalGuidedRTCProcessor
 from lerobot.async_inference_local.shared.configs import InferenceConfig
-from lerobot.configs import RTCAttentionSchedule
+from lerobot.configs import FeatureType, PolicyFeature, RTCAttentionSchedule
 from lerobot.policies.rtc import RTCConfig, RTCProcessor
 
 
@@ -19,6 +19,22 @@ def test_image_resize_preserves_openpi_pixels_and_source_buffer():
     expected.paste(Image.fromarray(raw).resize((10, 6), Image.Resampling.BILINEAR), (0, 2))
     np.testing.assert_array_equal(resize_openpi(raw, (10, 10)), np.asarray(expected))
     np.testing.assert_array_equal(raw, original)
+
+
+def test_default_state_order_includes_typed_robot_features():
+    config = SimpleNamespace(
+        inference=InferenceConfig(device="cpu", compile_model=False), state_keys=None, rename_map={}
+    )
+    policy = SimpleNamespace(
+        image_resolution=(8, 8),
+        input_features={"observation.state": PolicyFeature(FeatureType.STATE, (2,))},
+        image_features={"observation.images.front": PolicyFeature(FeatureType.VISUAL, (3, 8, 8))},
+    )
+    hw = {"encoder": PolicyFeature(FeatureType.STATE, (1,)), "front": (8, 8, 3), "joint.pos": float}
+    batch = ObservationPreparer(config, policy, hw)(
+        {"encoder": 0.25, "front": np.zeros((8, 8, 3), dtype=np.uint8), "joint.pos": 1.5}, "place"
+    )
+    torch.testing.assert_close(batch["observation.state"], torch.tensor([[0.25, 1.5]]))
 
 
 @pytest.mark.parametrize("mode", ["openpi_uint8", "lerobot_float32"])

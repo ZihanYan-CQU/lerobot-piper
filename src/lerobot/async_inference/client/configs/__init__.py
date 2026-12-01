@@ -25,6 +25,7 @@ from lerobot.robots import (
     piper_follower,
     so_follower,
     unitree_g1,
+    xtrainer,
 )
 
 from ...shared.configs import RobotClientConfig as RobotClientConfig

@@ -39,10 +39,10 @@ from unittest.mock import patch
 import draccus
 import torch
 
-from lerobot.async_inference.server.rtc_guidance import LightweightGuidedRTCProcessor
 from lerobot.configs import RTCAttentionSchedule
 from lerobot.policies.pi05.configuration_pi05 import PI05Config
 from lerobot.policies.rtc import RTCConfig
+from lerobot.policies.rtc.guidance import LightweightGuidedRTCProcessor
 from lerobot.utils.constants import ACTION, OBS_LANGUAGE_ATTENTION_MASK, OBS_LANGUAGE_TOKENS, OBS_STATE
 from lerobot.utils.import_utils import _transformers_available, require_package
 

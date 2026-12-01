@@ -5,13 +5,13 @@ import json
 import pytest
 import torch
 
-from examples.mujoco_sim.tests.panda_policy import serve_panda_policy, start_workers, wait_for
 from lerobot.async_inference.client.recording.rollout_recap import RecapPhase
 from lerobot.async_inference.client.robot_client_recap import RobotClientRecap, RobotClientRecapConfig
 from lerobot.async_inference.server.policy_server_recap import PolicyServerRecap, PolicyServerRecapConfig
 from lerobot.datasets import LeRobotDataset
 from lerobot.light.status_indicator import NullStatusIndicator
 from lerobot.utils.constants import ACTION, OBS_STATE
+from tests.async_inference.scripted_joint_policy import serve_joint_policy, start_workers, wait_for
 
 
 @pytest.mark.parametrize("sim_profile", ["panda/mujoco_encoders"], indirect=True)
@@ -22,7 +22,7 @@ def test_remote_recap_with_encoder_feedback(sim_profile, panda_model_path, tmp_p
     target = torch.tensor([0.045, -0.06, 0.035, -1.53, -0.045, 1.61, -0.825, 0.075])
     server = PolicyServerRecap(PolicyServerRecapConfig(fps=30))
     root, repo_id = tmp_path / "episodes", "local/panda_encoders_recap"
-    with serve_panda_policy(server, profile["robot"]["action_keys"], target, tmp_path, monkeypatch) as (
+    with serve_joint_policy(server, profile["robot"]["action_keys"], target, tmp_path, monkeypatch) as (
         address,
         checkpoint,
     ):

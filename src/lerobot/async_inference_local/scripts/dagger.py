@@ -10,8 +10,6 @@ from contextlib import suppress
 from queue import Empty, Queue
 from threading import Thread
 
-import draccus
-
 from lerobot.cameras.opencv import OpenCVCameraConfig  # noqa: F401
 from lerobot.robots import make_robot_from_config
 from lerobot.robots.piper_follower import PIPERFollowerConfig  # noqa: F401
@@ -24,6 +22,7 @@ if _pyrealsense2_available:
 
 from ..runtime.dagger import LocalDagger
 from ..shared.dagger_configs import LocalDaggerConfig
+from .deploy import run_cli
 
 HELP = "/start [task] /pause /correct /reset /task TEXT /status /stop"
 
@@ -34,12 +33,14 @@ def _read_commands(commands: Queue) -> None:
     commands.put(None)
 
 
-def _start_inputs(runtime: LocalDagger, config: LocalDaggerConfig) -> list:
+def _start_inputs(runtime: LocalDagger, config: LocalDaggerConfig, outcome_keys=None) -> list:
     listeners = []
 
     def on_key(name: str) -> None:
         if name == config.stop_key:
             runtime.submit_operator_event("stop")
+        elif outcome_keys and name in outcome_keys:
+            runtime.submit_operator_event(outcome_keys[name])
         elif config.input_device == "keyboard":
             if name == config.advance_key:
                 runtime.submit_operator_event("advance")
@@ -48,7 +49,8 @@ def _start_inputs(runtime: LocalDagger, config: LocalDaggerConfig) -> list:
 
     if config.input_device in {"keyboard", "pedal"}:
         listener = create_key_listener(
-            on_key, controls_help="DAgger: Right=advance Left=discard/reset Esc=stop"
+            on_key,
+            controls_help=f"{config.advance_key}=advance {config.reset_key}=reset {config.stop_key}=stop {outcome_keys or ''}",
         )
         if listener is not None:
             listeners.append(listener)
@@ -73,34 +75,46 @@ def _start_inputs(runtime: LocalDagger, config: LocalDaggerConfig) -> list:
     return listeners
 
 
-def _dispatch_prompt(runtime: LocalDagger, line: str | None) -> None:
+def _dispatch_prompt(runtime: LocalDagger, line: str | None, outcomes=()) -> None:
     if line is None or line in {"/stop", "/quit", "/exit"}:
         runtime.request_stop()
         return
     command, _, value = line.partition(" ")
     if command == "/status":
         print(json.dumps(runtime.status(), ensure_ascii=False, indent=2), flush=True)
-    elif command in {"/start", "/pause", "/correct", "/reset", "/task"}:
+    elif command in {"/start", "/pause", "/correct", "/reset", "/task"} or (
+        command.startswith("/") and command[1:] in outcomes
+    ):
         if not runtime.submit_operator_event(command[1:], value.strip() or None):
             logging.warning("DAgger is busy; command ignored. /status and /stop remain available.")
     elif command:
-        print(HELP, flush=True)
+        print(" ".join([HELP, *("/" + label for label in outcomes)]), flush=True)
 
 
 def run(config: LocalDaggerConfig) -> None:
     """Keep operator input responsive while model inference, saving and resets run separately."""
-    runtime = LocalDagger(config, make_robot_from_config(config.robot))
+    run_collection(LocalDagger(config, make_robot_from_config(config.robot)), config)
+
+
+def run_collection(runtime, config, *, name="DAgger", outcome_keys=None):
+    """Run the operator console or input device for one local collection session."""
+    outcomes = tuple((outcome_keys or {}).values())
+    help_text = " ".join([HELP, *("/" + label for label in outcomes)])
     listeners = []
     try:
         runtime.start()
         commands = Queue()
         if config.input_device == "prompt":
             Thread(target=_read_commands, args=(commands,), name="LocalDaggerPrompt", daemon=True).start()
-            print(f"Local DAgger ready: {HELP}", flush=True)
+            print(f"Local {name} ready: {help_text}", flush=True)
         else:
-            listeners = _start_inputs(runtime, config)
+            listeners = (
+                _start_inputs(runtime, config, outcome_keys)
+                if outcome_keys
+                else _start_inputs(runtime, config)
+            )
             print(
-                "Local DAgger ready: advance → start / pause / correct / save+reset; reset → discard+reset",
+                f"Local {name} ready. {help_text}",
                 flush=True,
             )
         ready_at = time.monotonic()
@@ -112,14 +126,15 @@ def run(config: LocalDaggerConfig) -> None:
             progress = (runtime.state, runtime.phase, runtime.recorder.saved_episodes)
             if progress != previous:
                 logging.info(
-                    "DAgger %s/%s | saved corrections: %s/%s",
+                    "%s %s/%s | saved episodes: %s/%s",
+                    name,
                     *progress,
                     config.num_episodes or "unlimited",
                 )
                 previous = progress
             if config.input_device == "prompt":
                 with suppress(Empty):
-                    _dispatch_prompt(runtime, commands.get_nowait())
+                    _dispatch_prompt(runtime, commands.get_nowait(), outcomes)
         if runtime.failure:
             raise RuntimeError(runtime.failure)
     finally:
@@ -132,18 +147,12 @@ def run(config: LocalDaggerConfig) -> None:
                 stop = getattr(listener, "stop", None)
                 if callable(stop):
                     stop()
-            logging.info("Local DAgger final status: %s", json.dumps(runtime.status(), ensure_ascii=False))
+            logging.info("Local %s final status: %s", name, json.dumps(runtime.status(), ensure_ascii=False))
 
 
 def main() -> None:
     """Parse the independent local DAgger command line."""
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(threadName)s: %(message)s")
-    logging.getLogger("can").setLevel(logging.WARNING)
-    config = draccus.parse(LocalDaggerConfig)
-    try:
-        run(config)
-    except KeyboardInterrupt:
-        logging.info("Local DAgger interrupted")
+    run_cli(LocalDaggerConfig, run)
 
 
 if __name__ == "__main__":

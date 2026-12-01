@@ -2,6 +2,7 @@
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -9,11 +10,13 @@ import pytest
 import torch
 
 from lerobot.async_inference.client.runtime.rlt import RLTOverlapExecutor
+from lerobot.async_inference.shared import rlt_remote
 from lerobot.async_inference.shared.rlt_remote import RLTReceipt, RLTRequest, RLTStepReceipt
 from lerobot.policies.rlt_actor import RLTActorPolicy
 from lerobot.policies.rlt_actor.configuration_rlt_actor import OBS_REFERENCE, OBS_RTC_MASK, OBS_RTC_PREFIX
 from lerobot.policies.rlt_actor.modeling_rlt_actor import validate_observation
 from lerobot.rl.algorithms.rlt_ac import RLTACAlgorithm, RLTACConfig
+from lerobot.rl.rlt import types as local_windows
 from lerobot.rl.rlt.replay import FixedWindowReplayBuffer
 from lerobot.rl.rlt.rollout import ExecutedStep
 from lerobot.rl.rlt.rtc import RLTOverlapPlanner, warmstart_rtc_actor
@@ -97,6 +100,46 @@ def next_request(plan, *, count=None, terminated=False, truncated=False):
         RLTReceipt(plan.window, plan.start_step, plan.policy_version, rows),
         final=terminated or truncated,
     )
+
+
+@pytest.mark.parametrize("messages", [local_windows, rlt_remote], ids=["local", "remote_v1"])
+def test_planner_preserves_request_protocol_for_plans_and_final_receipts(messages):
+    owner, _, _ = planner()
+    first = owner.process(messages.RLTRequest(SESSION, 1, 0, 0, {"value": 0}))
+    assert type(first) is messages.RLTPlan
+    final = next_request(first, count=1, terminated=True)
+    result = owner.process(messages.RLTRequest(**vars(final)))
+    assert type(result) is messages.RLTFinished and result.replay_windows == 1
+
+
+def test_cancel_during_journal_write_never_blocks_control_or_publishes(tmp_path, monkeypatch):
+    owner, _, replay = planner(tmp_path)
+    plan = owner.process(RLTRequest(SESSION, 1, 0, 0, {"value": 0}))
+    guard = threading.Condition()
+    writing, release, cancelled = threading.Event(), threading.Event(), threading.Event()
+
+    def slow_fsync(_fd):
+        writing.set()
+        assert release.wait(3)
+
+    monkeypatch.setattr("lerobot.rl.rlt.replay.os.fsync", slow_fsync)
+    with ThreadPoolExecutor(1) as worker:
+        future = worker.submit(
+            owner.process, next_request(plan), admit=lambda: not cancelled.is_set(), commit_guard=guard
+        )
+        try:
+            assert writing.wait(2)
+            assert guard.acquire(timeout=0.2), "journal I/O holds the robot lifecycle lock"
+            try:
+                cancelled.set()
+            finally:
+                guard.release()
+        finally:
+            release.set()
+        with pytest.raises(InterruptedError, match="invalidated"):
+            future.result(2)
+    assert len(replay) == 0 and not list(tmp_path.iterdir())
+    assert owner.pending.plan is plan
 
 
 def test_overlap_executes_prefix_during_next_inference_and_records_actual_rows(tmp_path):

@@ -16,9 +16,18 @@
 
 """Latency tracking utilities for Real-Time Chunking (RTC)."""
 
+import math
+import time
 from collections import deque
 
 import numpy as np
+
+
+def guided_delay_steps(
+    latency_s: float, *, time_per_step: float, margin_steps: int, prefix_length: int, chunk_size: int
+) -> int:
+    """Budget measured latency in policy steps, retaining a live suffix after the real prefix."""
+    return min(math.ceil(latency_s / time_per_step) + margin_steps, prefix_length, chunk_size - 1)
 
 
 class LatencyTracker:
@@ -70,3 +79,56 @@ class LatencyTracker:
     def p95(self) -> float | None:
         """Return the 95th percentile latency or None if empty."""
         return self.percentile(0.95)
+
+
+class SlidingWindowLatencyTracker:
+    """Bounded samples with a nearest-rank quantile (1.0 is Algorithm 1's max)."""
+
+    def __init__(self, maxlen: int, *, ttl_s: float = 300.0):
+        if maxlen <= 0:
+            raise ValueError("RTC delay buffer size must be positive")
+        self._values: deque[float] = deque(maxlen=maxlen)
+        self._ttl_s = ttl_s
+        self._updated_at: float | None = None
+        self._spike_guard = 0.0
+
+    def reset(self) -> None:
+        self._values.clear()
+        self._updated_at = None
+        self._spike_guard = 0.0
+
+    def _expire(self) -> None:
+        if self._updated_at is not None and time.monotonic() - self._updated_at > self._ttl_s:
+            self.reset()
+
+    def add(self, latency: float) -> None:
+        value = float(latency)
+        if math.isfinite(value) and value >= 0:
+            self._expire()
+            self._values.append(value)
+            self._updated_at = time.monotonic()
+            # Once a stall leaves the window it must no longer inflate the
+            # budget. Otherwise a very large sample can leave an EMA tail
+            # above every retained measurement for many further requests.
+            self._spike_guard = min(max(self._values), max(value, 0.8 * self._spike_guard + 0.2 * value))
+
+    def max(self) -> float:
+        self._expire()
+        return max(self._values, default=0.0)
+
+    def estimate(self, probability: float) -> float:
+        """Keep P90, but react to a real spike before it occupies 10% of the window."""
+        return max(self.quantile(probability), self._spike_guard)
+
+    def quantile(self, probability: float) -> float:
+        self._expire()
+        if not 0 < probability <= 1:
+            raise ValueError("latency quantile must be in (0, 1]")
+        if not self._values:
+            return 0.0
+        rank = math.ceil(probability * len(self._values)) - 1
+        return sorted(self._values)[rank]
+
+    def __len__(self) -> int:
+        self._expire()
+        return len(self._values)

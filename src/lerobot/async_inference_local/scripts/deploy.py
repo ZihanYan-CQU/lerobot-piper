@@ -13,6 +13,7 @@ from threading import Thread
 import draccus
 
 from lerobot.cameras.opencv import OpenCVCameraConfig  # noqa: F401
+from lerobot.cameras.zmq import ZMQCameraConfig  # noqa: F401
 from lerobot.robots import make_robot_from_config
 from lerobot.robots.utils import register_builtin_robot_configs
 from lerobot.utils.import_utils import _pyrealsense2_available, register_third_party_plugins
@@ -20,7 +21,7 @@ from lerobot.utils.import_utils import _pyrealsense2_available, register_third_p
 if _pyrealsense2_available:
     from lerobot.cameras.realsense import RealSenseCameraConfig  # noqa: F401
 
-from ..runtime.deployment import LocalDeployment, State
+from ..runtime.deployment import LocalDeployment, LocalRobotSession, State
 from ..shared.configs import LocalDeploymentConfig
 
 
@@ -43,14 +44,25 @@ def _reset(runtime: LocalDeployment, result: Future[None]) -> None:
 def run(config: LocalDeploymentConfig) -> None:
     """Run deployment and interactive lifecycle commands until exit or a worker fault."""
     robot = make_robot_from_config(config.robot)
-    runtime = LocalDeployment(config, robot)
+    run_session(LocalDeployment(config, robot))
+
+
+def run_session(runtime: LocalRobotSession, *, name: str = "Local deployment", outcomes=()) -> None:
+    """Drive a local deployment instance through its operator commands."""
+    config = runtime.config
     reset_result: Future[None] | None = None
     reset_worker: Thread | None = None
     try:
         runtime.start()
         commands = Queue()
         Thread(target=_read_commands, args=(commands,), name="LocalPrompt", daemon=True).start()
-        print("Local deployment ready: /start /pause /reset /task TEXT /status /quit", flush=True)
+        commands_help = " ".join(
+            [
+                "/start /pause /reset /task TEXT /status /stop (/quit)",
+                *("/" + outcome for outcome in outcomes),
+            ]
+        )
+        print(f"{name} ready: {commands_help}", flush=True)
         run_started = time.monotonic() if runtime.state == State.RUNNING else None
         while not runtime.stop_event.is_set():
             if (
@@ -92,12 +104,14 @@ def run(config: LocalDeploymentConfig) -> None:
                     reset_worker.start()
                 elif command.startswith("/task "):
                     runtime.set_task(command.removeprefix("/task "))
+                elif command.startswith("/") and command[1:] in outcomes:
+                    runtime.mark_outcome(command[1:])
                 elif command == "/status":
                     print(json.dumps(runtime.status(), ensure_ascii=False, indent=2), flush=True)
-                elif command in {"/quit", "/exit"}:
+                elif command in {"/stop", "/quit", "/exit"}:
                     break
                 elif command:
-                    print("Commands: /start /pause /reset /task TEXT /status /quit", flush=True)
+                    print(commands_help, flush=True)
             except (ValueError, RuntimeError) as exc:
                 logging.error("%s", exc)
         if runtime.failure:
@@ -109,17 +123,22 @@ def run(config: LocalDeploymentConfig) -> None:
         logging.info("Local deployment final status: %s", json.dumps(runtime.status(), ensure_ascii=False))
 
 
-def main() -> None:
-    """Parse the standalone deployment CLI and configure console logging."""
+def run_cli(config_type, runner) -> None:
+    """Register devices and launch the selected local deployment entry point."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(threadName)s: %(message)s")
     logging.getLogger("can").setLevel(logging.WARNING)
     register_builtin_robot_configs()
     register_third_party_plugins()
-    config = draccus.parse(LocalDeploymentConfig)
+    config = draccus.parse(config_type)
     try:
-        run(config)
+        runner(config)
     except KeyboardInterrupt:
         logging.info("Local deployment interrupted")
+
+
+def main() -> None:
+    """Launch ordinary local deployment."""
+    run_cli(LocalDeploymentConfig, run)
 
 
 if __name__ == "__main__":

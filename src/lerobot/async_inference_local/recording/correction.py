@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import logging
-import math
 import threading
 import time
 from collections.abc import Callable
@@ -27,7 +26,7 @@ from typing import Any
 
 import numpy as np
 
-from lerobot.utils.constants import ACTION, OBS_STR
+from lerobot.utils.constants import ACTION, OBS_STATE, OBS_STR
 from lerobot.utils.feature_utils import build_dataset_frame, hw_to_dataset_features
 from lerobot.utils.robot_utils import precise_sleep
 
@@ -332,12 +331,12 @@ class DaggerCorrectionRecorder:
                     k: v.copy() if isinstance(v, np.ndarray) else v for k, v in observation.items()
                 }
             expert_action = self.expert_action_reader()
-        if not all(math.isfinite(float(expert_action[k])) for k in self.robot.action_features):
-            raise ValueError("Expert action contains non-finite positions")
-        if not all(math.isfinite(float(observation[k])) for k in self.robot.action_features):
-            raise ValueError("Follower observation contains non-finite positions")
         observation_frame = build_dataset_frame(self.features, observation, prefix=OBS_STR)
         action_frame = build_dataset_frame(self.features, expert_action, prefix=ACTION)
+        if not np.isfinite(action_frame[ACTION]).all():
+            raise ValueError("Expert action contains non-finite positions")
+        if OBS_STATE in observation_frame and not np.isfinite(observation_frame[OBS_STATE]).all():
+            raise ValueError("Follower observation contains non-finite positions")
         with self._state_lock:
             task = self._task
         self.dataset.add_frame(

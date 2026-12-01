@@ -126,8 +126,97 @@ def test_direct_deployment_runs_without_transport_and_only_worker_touches_policy
     assert robot.closed == 1
 
 
-def test_pause_and_retarget_discard_a_result_already_inside_inference():
-    runtime, robot, engine = setup()
+@pytest.mark.parametrize("continuous", [True, False])
+def test_refill_captures_at_the_threshold_and_uses_the_current_plan(continuous):
+    robot, engine = FakeRobot(), FakeEngine()
+    runtime = LocalDeployment(
+        configuration(continuous_observation=continuous, refill_threshold_steps=8),
+        robot,
+        engine_factory=lambda *args: engine,
+    )
+    reads = []
+    capture = runtime.io.capture
+
+    def observed_capture(max_age_s):
+        reads.append(threading.current_thread().name)
+        return capture(max_age_s)
+
+    runtime.io.capture = observed_capture
+    try:
+        runtime.start()
+        runtime.resume()
+        wait_for(lambda: len(engine.calls) >= 2)
+        assert not len(engine.calls[0].prefix)
+        refill = engine.calls[1]
+        assert 0 < len(refill.prefix) <= 8
+        assert refill.prefix.start_step + len(refill.prefix) == 20
+        if continuous:
+            assert set(reads) == {"LocalObservation"}
+        else:
+            assert set(reads) == {"LocalInference"}
+            assert len(reads) == len(engine.calls) + 1  # One extra acquisition for warmup.
+        assert runtime.failure is None
+    finally:
+        runtime.stop()
+
+
+def test_stop_drains_an_on_demand_sensor_read_before_disconnecting():
+    runtime, robot, engine = setup(continuous_observation=False)
+    entered, release = threading.Event(), threading.Event()
+    original_capture = runtime.io.capture
+
+    def blocked_read(max_age):
+        entered.set()
+        assert release.wait(2)
+        assert robot.is_connected
+        return original_capture(max_age)
+
+    runtime.io.capture = blocked_read
+    stopper = threading.Thread(target=runtime.stop)
+    try:
+        runtime.resume()
+        assert entered.wait(1)
+        stopper.start()
+        assert runtime.stop_event.wait(1)
+        assert robot.is_connected
+        release.set()
+        stopper.join(1)
+        assert not stopper.is_alive()
+        assert robot.closed == 1 and not engine.calls
+    finally:
+        release.set()
+        runtime.stop()
+
+
+def test_stop_cancels_a_command_waiting_for_motor_access():
+    runtime, robot, _ = setup()
+    entered, release = threading.Event(), threading.Event()
+    send = runtime.io.send
+
+    def blocked_send(*args, **kwargs):
+        entered.set()
+        assert release.wait(2)
+        return send(*args, **kwargs)
+
+    runtime.io.send = blocked_send
+    stopper = threading.Thread(target=runtime.stop)
+    try:
+        runtime.resume()
+        assert entered.wait(1)
+        stopper.start()
+        assert runtime.stop_event.wait(1)
+        release.set()
+        stopper.join(1)
+        assert not stopper.is_alive()
+        assert robot.closed == 1 and not robot.sent and runtime.failure is None
+    finally:
+        release.set()
+        runtime.stop()
+
+
+@pytest.mark.parametrize("continuous", [True, False])
+def test_pause_and_retarget_discard_a_result_already_inside_inference(continuous):
+    runtime, robot, engine = setup(continuous_observation=continuous)
     try:
         engine.release.clear()
         runtime.resume()
@@ -411,8 +500,9 @@ def test_stop_waits_for_connection_before_disconnecting_hardware():
     assert not robot.sent
 
 
-def test_hardware_cleanup_does_not_wait_for_cancelled_gpu_call():
-    runtime, robot, engine = setup(stop_timeout_s=0.5)
+@pytest.mark.parametrize("continuous", [True, False])
+def test_hardware_cleanup_does_not_wait_for_cancelled_gpu_call(continuous):
+    runtime, robot, engine = setup(stop_timeout_s=0.5, continuous_observation=continuous)
     engine.release.clear()
     runtime.resume()
     assert engine.entered.wait(1)

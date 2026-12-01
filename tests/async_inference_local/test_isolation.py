@@ -31,12 +31,18 @@ def test_no_static_import_of_remote_deployment_or_transport():
                 ), (path, name)
 
 
-@pytest.mark.parametrize("entrypoint", ["deploy", "dagger"])
+@pytest.mark.parametrize("entrypoint", ["deploy", "dagger", "collect_recap", "deploy_recap", "rlt"])
 def test_entrypoint_and_pi05_model_import_without_remote_modules_or_piper_sdk(entrypoint):
     # Fresh interpreter also catches indirect imports through reusable components.
     script = """
 import importlib.abc
 import sys
+# LeRobot probes optional packages with find_spec(). Simulate an absent grpc
+# installation while still allowing those availability checks to return None.
+sys.modules['grpc'] = None
+if sys.argv[3] in ('deploy', 'rlt'):
+    for module in ('datasets', 'av', 'pyarrow'):
+        sys.modules[module] = None
 class BlockOptionalModules(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         blocked = ('lerobot.async_inference', 'lerobot.transport', 'pyAgxArm')
@@ -70,5 +76,7 @@ main()
     assert result.returncode == 0, result.stderr
     assert "--inference.device" in result.stdout
     assert "--server_address" not in result.stdout
+    if entrypoint == "rlt":
+        assert "--rlt.prefix_steps" in result.stdout and "--actions_per_chunk" not in result.stdout
     if entrypoint == "deploy":
         assert "so101_follower" in result.stdout

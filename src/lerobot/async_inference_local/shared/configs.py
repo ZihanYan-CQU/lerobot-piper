@@ -56,28 +56,21 @@ class InferenceConfig:
 
 
 @dataclass(kw_only=True)
-class LocalDeploymentConfig:
-    """Robot, timing and lifecycle configuration for local deployment."""
+class LocalRobotConfig:
+    """Robot, timing, sensors and reset settings shared by local control loops."""
 
     robot: RobotConfig
     pretrained_name_or_path: str
     task: str
     inference: InferenceConfig = field(default_factory=InferenceConfig)
-    rtc: RTCConfig = field(default_factory=lambda: RTCConfig(execution_horizon=20))
-    actions_per_chunk: int = 50
     fps: float = 30.0
     interpolation_multiplier: int = 2
+    continuous_observation: bool = True
     observation_capture_fps: float = 30.0
     observation_max_age_s: float = 0.1
-    # Bounds source age at action dispatch, separately from input admission age.
-    action_max_age_s: float = 2.0
     inference_timeout_s: float = 10.0
     startup_timeout_s: float = 1800.0
     stop_timeout_s: float = 3.0
-    latency_quantile: float = 0.95
-    latency_margin_steps: int = 2
-    trained_delay_steps: int | None = None
-    max_rejected_chunks: int = 5
     rename_map: dict[str, str] = field(default_factory=dict)
     # Explicit ordering overrides for checkpoints whose feature names are unavailable.
     action_keys: list[str] | None = None
@@ -103,7 +96,6 @@ class LocalDeploymentConfig:
             "fps",
             "observation_capture_fps",
             "observation_max_age_s",
-            "action_max_age_s",
             "inference_timeout_s",
             "startup_timeout_s",
             "stop_timeout_s",
@@ -128,10 +120,49 @@ class LocalDeploymentConfig:
         if self.reset_gripper_open_position is not None:
             if not math.isfinite(self.reset_gripper_open_position):
                 raise ValueError("reset_gripper_open_position must be finite")
-            if piper and not 0 < self.reset_gripper_open_position <= 0.1:
-                raise ValueError("Piper reset_gripper_open_position must be in (0, 0.1] meters")
-        if self.actions_per_chunk < 2 or self.interpolation_multiplier < 1:
-            raise ValueError("actions_per_chunk >= 2 and interpolation_multiplier >= 1 are required")
+            self.robot.validate_reset_gripper_open_position(self.reset_gripper_open_position)
+        if self.interpolation_multiplier < 1:
+            raise ValueError("interpolation_multiplier must be >= 1")
+        if self.duration_s is not None and (not math.isfinite(self.duration_s) or self.duration_s <= 0):
+            raise ValueError("duration_s must be finite and positive")
+        for names in (self.action_keys, self.state_keys):
+            if names is not None and (not names or len(set(names)) != len(names)):
+                raise ValueError("Feature ordering must be nonempty and contain no duplicates")
+        if self.reset_pose is not None and not all(math.isfinite(v) for v in self.reset_pose.values()):
+            raise ValueError("reset_pose must contain finite positions")
+
+
+@dataclass(kw_only=True)
+class LocalDeploymentConfig(LocalRobotConfig):
+    """Chunk timing and RTC settings for PI05 deployment and intervention collection."""
+
+    rtc: RTCConfig = field(default_factory=lambda: RTCConfig(execution_horizon=20))
+    actions_per_chunk: int = 50
+    # None replans on each fresh observation as soon as the policy worker is free.
+    refill_threshold_steps: int | None = None
+    # Bounds source age at action dispatch, separately from input admission age.
+    action_max_age_s: float = 2.0
+    latency_quantile: float = 0.95
+    latency_margin_steps: int = 2
+    latency_history_ttl_s: float = 300.0
+    guided_late_action_tolerances: dict[str, float] = field(default_factory=dict)
+    trained_delay_steps: int | None = None
+    max_rejected_chunks: int = 5
+
+    def __post_init__(self) -> None:
+        """Validate action age, queue capacity and the selected RTC mode."""
+        super().__post_init__()
+        for name in ("action_max_age_s", "latency_history_ttl_s"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
+        if self.actions_per_chunk < 2:
+            raise ValueError("actions_per_chunk must be >= 2")
+        if self.refill_threshold_steps is not None and (
+            type(self.refill_threshold_steps) is not int
+            or not 1 <= self.refill_threshold_steps < self.actions_per_chunk
+        ):
+            raise ValueError("refill_threshold_steps must be between 1 and actions_per_chunk - 1")
         if not self.rtc.enabled or self.rtc.execution_horizon < 1 or self.rtc.debug:
             raise ValueError("Local deployment requires enabled RTC, a positive horizon and debug=false")
         if not math.isfinite(self.rtc.max_guidance_weight):
@@ -144,12 +175,15 @@ class LocalDeploymentConfig:
             raise ValueError("trained_delay_steps must be positive")
         if self.rtc.mode != "trained" and self.trained_delay_steps is not None:
             raise ValueError("trained_delay_steps requires rtc.mode=trained")
+        if self.guided_late_action_tolerances and (
+            self.rtc.mode != "guided"
+            or any(
+                not math.isfinite(value) or value <= 0
+                for value in self.guided_late_action_tolerances.values()
+            )
+        ):
+            raise ValueError(
+                "guided_late_action_tolerances requires guided RTC and finite positive tolerances"
+            )
         if self.action_max_age_s < self.observation_max_age_s:
             raise ValueError("action_max_age_s must cover observation_max_age_s")
-        if self.duration_s is not None and (not math.isfinite(self.duration_s) or self.duration_s <= 0):
-            raise ValueError("duration_s must be finite and positive")
-        for names in (self.action_keys, self.state_keys):
-            if names is not None and (not names or len(set(names)) != len(names)):
-                raise ValueError("Feature ordering must be nonempty and contain no duplicates")
-        if self.reset_pose is not None and not all(math.isfinite(v) for v in self.reset_pose.values()):
-            raise ValueError("reset_pose must contain finite positions")

@@ -9,7 +9,12 @@ from lerobot.async_inference_local.inference import engine as engine_module
 from lerobot.async_inference_local.inference.engine import LocalPolicyEngine
 from lerobot.async_inference_local.shared.types import ActionChunk, Observation, PlanSlice, Prefix, Request
 from lerobot.policies.rtc import RTCConfig
-from lerobot.processor import RelativeActionsProcessorStep, create_transition, to_absolute_actions
+from lerobot.processor import (
+    RelativeActionsProcessorStep,
+    TransitionKey,
+    create_transition,
+    to_absolute_actions,
+)
 
 
 def engine_fixture(*, trained=False, bad_prefix=False):
@@ -100,6 +105,23 @@ def test_trained_prefix_is_validated_after_unnormalization_and_reanchoring():
     broken, _, _ = engine_fixture(trained=True, bad_prefix=True)
     with pytest.raises(ValueError, match="hard prefix"):
         broken.predict(request_with_prefix(), 0.05)
+
+
+def test_guided_delay_and_model_prefix_are_bounded_by_the_guidance_horizon():
+    engine, calls, _ = engine_fixture()
+    engine.config.rtc.execution_horizon = 2
+    request = request_with_prefix()
+    prediction = engine.predict(request, latency_s=10.0)
+    assert len(request.prefix) == 4
+    assert len(calls[0]["prev_chunk_left_over"]) == prediction.conditioned_delay == 2
+
+
+def test_trained_absolute_actions_rebuild_the_model_prefix_from_the_executable_plan():
+    engine, _, _ = engine_fixture(trained=True)
+    engine.relative = None
+    engine.prefix_normalizer = lambda transition: {TransitionKey.ACTION: transition[TransitionKey.ACTION] / 2}
+    prefix = request_with_prefix().prefix
+    torch.testing.assert_close(engine._model_prefix(prefix), prefix.tensor("absolute") / 2)
 
 
 def test_warmup_covers_both_call_shapes_without_consuming_rng_or_dispatching():

@@ -78,3 +78,35 @@ def test_guided_late_guard_counts_frozen_endpoint_and_preserves_plan_on_rejectio
     if not accepted:
         np.testing.assert_array_equal(schedule.snapshot(12).cpu(), before)
     assert schedule.command().values[0] == consumed - 1
+
+
+@pytest.mark.parametrize("changed_row", [None, 1, 4, 5])
+def test_late_guided_splice_compares_all_consumed_rows_and_first_live_row(changed_row):
+    schedule = ActionSchedule(2, late_tolerances=np.array([0.2]))
+    schedule.accept(Prefix(0, ()), chunk(range(8)), trained=False, delay=0)
+    prefix = schedule.snapshot(8)
+    for _ in range(9):  # Four completed endpoints and one still interpolating.
+        command = schedule.command()
+        schedule.acknowledge(command, command.values)
+    proposed = np.arange(8, dtype=np.float32) + 0.1
+    if changed_row is not None:
+        proposed[changed_row] += 2
+    before = schedule.snapshot(8).cpu().copy()
+    assert not schedule.accept(prefix, chunk(proposed), trained=True, delay=1)
+    assert schedule.accept(prefix, chunk(proposed), trained=False, delay=1) == (changed_row is None)
+    after = schedule.snapshot(8).cpu()
+    np.testing.assert_array_equal(after[0], before[0])
+    np.testing.assert_array_equal(
+        after[1:].ravel(), proposed[5:] if changed_row is None else before[1:].ravel()
+    )
+
+
+def test_late_first_live_row_after_exhaustion_is_compared_to_the_last_held_endpoint():
+    schedule = ActionSchedule(1, late_tolerances=np.array([0.25]))
+    schedule.accept(Prefix(0, ()), chunk(range(5)), trained=False, delay=0)
+    prefix = schedule.snapshot(5)
+    for _ in range(5):
+        command = schedule.command()
+        schedule.acknowledge(command, command.values)
+    assert not schedule.accept(prefix, chunk([0, 1, 2, 3, 4, 6]), trained=False, delay=1)
+    assert schedule.accept(prefix, chunk([0, 1, 2, 3, 4, 4.1]), trained=False, delay=1)

@@ -59,7 +59,7 @@ uv run --no-sync python -m lerobot.async_inference.client.robot_client_deploymen
 | `/status` | 查看状态 |
 | `/stop` | 断开并退出远端客户端 |
 
-本地入口的退出命令为 `/quit`，按[本地部署页](#local)操作。使用 trained RTC 前先执行[对应训练](training.md#train-trained-rtc)，并核对训练上限、固定前缀预算和动作块长度。
+本地入口支持 `/stop` 和 `/quit`。使用 trained RTC 前先执行[对应训练](training.md#train-trained-rtc)，并核对训练上限、固定前缀预算和动作块长度。
 
 <a id="connection"></a>
 
@@ -95,6 +95,8 @@ env -u LD_LIBRARY_PATH ssh \
 ### 迁移服务端
 
 两台机器需先具备相同版本的 LeRobot 基础代码和各自所需依赖。这里划分的是 `async_inference` 子包，并非独立安装包；`policies/`、`processor/`、`transport/`、`utils/` 等目录仍来自 LeRobot。
+
+升级旧部署时须一并更新 `src/lerobot/policies/rtc/` 和 `src/lerobot/policies/common/vla_utils.py`。本地与远端从这些文件加载 RTC 引导、延迟估计和 OpenPI 图像缩放。使用接管、RECAP 采集或 RLT 时也需同步对应的 `robots/intervention/`、`datasets/recap/`、`common/metadata_recap.py` 或 `rl/rlt/`。
 
 首次迁移应携带完整仓库，包括 `pyproject.toml`、`uv.lock` 和 `.python-version`，然后在目标机器运行对应的 `uv sync --locked --extra ...`。不要搬运旧机器的 `.venv`。下面的增量复制仅适用于目标机器已有配套基础代码和环境的情况；依赖配置有变化时也需同步上述文件。
 
@@ -411,7 +413,7 @@ trained 调度不使用 guided 的 `chunk_size_threshold`、`adaptive_rtt_trigge
 <details>
 <summary>展开单机本地运行</summary>
 
-适用于 GPU、机械臂和相机在同一机器的 PI05 部署。此入口不需要启动远端服务或 SSH 隧道；当前没有本地 RECAP 入口。所有命令从仓库根目录运行。
+适用于 GPU、机械臂和相机在同一机器的 PI05 部署。以下命令从仓库根目录运行。RECAP 条件策略通过独立的 `lerobot.async_inference_local.scripts.deploy_recap` 入口加载。单机采集和在线学习分别见 [DAgger 人工纠正](dagger.md#local)、[RECAP 整轮记录](advanced/recap.md#local-collection) 和 [RLT 执行与学习](advanced/rlt.md#local-rlt)。
 
 <a id="local-启动"></a>
 
@@ -419,7 +421,17 @@ trained 调度不使用 guided 的 `chunk_size_threshold`、`adaptive_rtt_trigge
 
 在目标设备使用主仓库的完整当前代码、`pyproject.toml`、`uv.lock` 和 checkpoint。
 如果当前实现包含未提交文件，仅复制 Git 提交不能完整迁移。
-本地部署依赖安装见[环境准备](setup.md#install)；先执行 `uv sync --locked --inexact --extra pi05-server --extra piper-client`，同时准备模型、数据集和机器人依赖；下方入口运行时不再同步。
+Piper 和 OpenCV 相机使用 `uv sync --locked --inexact --extra pi --extra piper`。准备好 checkpoint 后，可以用一个本地配置启动原远端双相机配方。[环境准备](setup.md#install)
+
+```bash
+uv run --no-sync python -m lerobot.async_inference_local \
+  --config_path=src/lerobot/async_inference_local/config/piper_pi05.json \
+  --pretrained_name_or_path=/absolute/path/to/pretrained_model
+```
+
+这个配方使用 top 0°、wrist 180°、30 Hz 策略、60 Hz 控制，以及远端 JSON 对应的 LeRobot 精度和图像预处理。把模型路径换成本机路径，核对相机和任务描述。出现 ready 后输入 `/start`。[本地配置](../src/lerobot/async_inference_local/config/piper_pi05.json)
+
+使用本地 OpenPI 精度与图像预处理时，也可以显式指定参数。
 
 ```bash
 uv run --no-sync python -m lerobot.async_inference_local \
@@ -470,7 +482,7 @@ uv run --no-sync python -m lerobot.async_inference_local \
 | `/reset` | 撤销旧结果，持握回位、实测确认后再打开夹爪，验证完成后进入 ready |
 | `/task 新任务` | 更换任务并撤销旧任务的计划，等待全新观测 |
 | `/status` | 查看状态、剩余动作、故障及 P50/P95/P99 时延 |
-| `/quit`、Ctrl-C | 撤销动作、停止线程并执行退出清理 |
+| `/stop`、`/quit`、Ctrl-C | 撤销动作、停止线程并执行退出清理 |
 
 暂停/重置会使旧的推理结果失效；线程与动作代际机制见[本地架构](development/inference.md#local)。
 复位在独立的临时线程中执行，期间仍可用 `/status` 查看进度、`/quit` 取消并退出；
@@ -492,6 +504,8 @@ uv run --no-sync python -m lerobot.async_inference_local \
 上述命令是 guided。使用实际训练过前缀条件的 checkpoint 时，将 `--rtc.mode=guided` 换成 `--rtc.mode=trained`，并显式添加 `--trained_delay_steps=25`；该本地参数与远端 `trained.delay_steps` 名称不同。训练上限 `D`、固定前缀 `B`、动作块 `C` 必须满足 `0 < B <= D`、`2*B <= C <= chunk_size`。本页 `C=50`，因此 `B=25` 要求 `D>=25`。没有显式设置本地 delay 时使用 checkpoint 训练上限。
 
 `inference.image_mode=openpi_uint8` 要求图像归一化为 identity；非 identity checkpoint 应用 `--inference.image_mode=lerobot_float32`。相机图像名称、相对动作配置、策略 fps 应与训练一致。模式细节见[本地推理架构](development/inference.md#local)。
+
+默认有新观测且推理线程空闲就重规划。设置 `--refill_threshold_steps=25` 后，剩余动作降至 25 步才启动下一次推理。配合 `--continuous_observation=false` 时，推理线程在补充动作前直接读取传感器，随后快照仍待执行的动作。trained 模式的阈值至少要覆盖固定前缀预算。
 
 使用 `/status` 检查 P50/P95/P99 推理与控制时延。动作预测时域必须覆盖两轮推理消耗及余量；仅增大超时不会增加动作块覆盖时长。目标 GPU、摄像头和 CAN 的性能需在实际设备测量；[统计与验证范围](development/inference.md#local)。
 

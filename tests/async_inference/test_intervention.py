@@ -139,6 +139,7 @@ def test_teleop_selects_backend_and_ignores_inactive_fields_in_old_files(client_
         "type": "teleoperator",
         "teleop": {"type": "mock_teleop", **draccus.encode(config.intervention.teleop)},
         "alignment_tolerance": 0.2,
+        "follow_during_autonomy": False,
     }
     assert config.reset_gripper_open_position is None
     legacy = {**draccus.encode(config), "dagger_master_can_name": "same", "dagger_follower_can_name": "same"}
@@ -263,6 +264,42 @@ def test_controller_rejects_an_incompatible_teleoperator_before_connect(tmp_path
     config = _config(tmp_path, teleop=MockTeleopConfig(calibration_dir=tmp_path, n_motors=2))
     with pytest.raises(ValueError, match="same absolute action keys"):
         RobotClientDagger(config, status_indicator=NullStatusIndicator())
+
+
+def test_follow_uses_measured_position_and_releases_on_feedback_failure(tmp_path, monkeypatch):
+    robot, teleop = Mock(), Mock()
+    robot.action_features = teleop.action_features = teleop.feedback_features = {"elbow": float}
+    teleop.get_action.return_value = robot.read_joint_positions.return_value = {"elbow": 0.0}
+    monkeypatch.setattr(
+        "lerobot.async_inference.client.interventions.teleoperator.make_teleoperator_from_config",
+        lambda _: teleop,
+    )
+    config = replace(_config(tmp_path).intervention, follow_during_autonomy=True)
+    control = config.make_controller(robot, None)
+    try:
+        control.prepare_autonomy()
+        teleop.enable_torque.assert_called_once_with()
+        robot.send_action.return_value = {"elbow": 0.25}
+        robot.read_joint_positions.return_value = {"elbow": 0.12}
+        assert control.send_policy_action({"elbow": 0.9}) == {"elbow": 0.25}
+        teleop.send_feedback.assert_called_with({"elbow": 0.12})
+
+        teleop.send_feedback.side_effect = ConnectionError("lost feedback")
+        with pytest.raises(ConnectionError, match="lost feedback"):
+            control.send_policy_action({"elbow": 0.3})
+        teleop.disable_torque.assert_called_once_with()
+        robot.send_action.assert_called_with({"elbow": 0.12})
+        with pytest.raises(RuntimeError, match="paused"):
+            control.send_policy_action({"elbow": 0.4})
+    finally:
+        control.close()
+
+
+def test_teleoperator_without_torque_control_rejects_active_follow_before_connect(tmp_path):
+    config = replace(_config(tmp_path).intervention, follow_during_autonomy=True)
+    robot = Mock(action_features={f"motor_{i}.pos": float for i in (1, 2, 3)})
+    with pytest.raises(ValueError, match="actuated teleoperator"):
+        config.make_controller(robot, None)
 
 
 def test_piper_reset_does_not_accept_single_arm_feedback(tmp_path, monkeypatch):

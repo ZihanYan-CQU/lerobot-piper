@@ -24,8 +24,10 @@ instead of a policy-local copy has no effect on checkpoints.
 import math
 from typing import TYPE_CHECKING
 
+import numpy as np
 import torch
 import torch.nn.functional as F  # noqa: N812
+from PIL import Image
 from torch import Tensor
 
 from lerobot.utils.constants import OPENPI_ATTENTION_MASK_VALUE
@@ -136,6 +138,28 @@ def pad_vector(vector: Tensor, new_dim: int, *, truncate: bool = False) -> Tenso
     length = min(current_dim, new_dim)
     new_vector[..., :length] = vector[..., :length]
     return new_vector
+
+
+def resize_openpi(image: np.ndarray, resolution: tuple[int, int]) -> np.ndarray:
+    """Match OpenPI PIL bilinear resizing and centered uint8 padding."""
+    if image.dtype == np.float32:
+        if not np.isfinite(image).all() or np.any(image < 0) or np.any(image > 1):
+            raise ValueError("OpenPI float images must contain finite pixels in [0, 1]")
+        image = (image * 255).astype(np.uint8)
+    if image.dtype != np.uint8 or image.ndim != 3 or image.shape[-1] != 3 or min(image.shape[:2]) < 1:
+        raise ValueError("Camera images must be HWC RGB uint8 or float32")
+    if image.shape[:2] == resolution:
+        return image
+    height, width = resolution
+    source = Image.fromarray(image)
+    ratio = max(source.width / width, source.height / height)
+    size = (int(source.width / ratio), int(source.height / ratio))
+    if min(size) < 1:
+        raise ValueError("Image aspect ratio produces an empty resized dimension")
+    resized = source.resize(size, Image.Resampling.BILINEAR)
+    canvas = Image.new("RGB", (width, height), 0)
+    canvas.paste(resized, ((width - size[0]) // 2, (height - size[1]) // 2))
+    return np.asarray(canvas)
 
 
 def resize_with_pad_torch(  # see openpi `resize_with_pad_torch` (exact copy)

@@ -14,6 +14,26 @@ RECAP 保存整轮任务、成功失败结果和模型身份，使用独立的�
 
 ## 完整任务采集、结果标注与续录
 
+<a id="local-collection"></a>
+
+### 单机整轮采集
+
+在一台机器上连接 GPU、机器人和示教器。从仓库根目录运行下列命令，将 checkpoint 和新数据集目录替换为实际路径。相机、任务描述和采样频率应与本次配方一致。
+
+```bash
+uv run --no-sync python -m lerobot.async_inference_local.scripts.collect_recap \
+  --config_path=src/lerobot/async_inference_local/config/piper_pi05.json \
+  --pretrained_name_or_path=/absolute/path/to/pretrained_model \
+  --dataset.repo_id=your_name/local_recap --dataset.root=/data/local_recap \
+  --input_device=prompt
+```
+
+输入 `/start` 开始一轮，`/pause` 暂停，`/correct` 切入或结束示教。按任务协议手动回 home 后，用 `/success` 或 `/failure` 提交整轮结果。键盘模式对应 S/F。`/reset` 丢弃未标注的一轮。续录使用原 repo_id、root 和 `--dataset.resume=true`。接管类型与[本地 DAgger](../dagger.md#local)相同。
+
+每轮保存相同的 RECAP v2 字段和 sidecar，自主段记录驱动实际下发的目标，人工段记录专家目标。无命令和暂停帧的 `recap.action_valid` 为 false。sidecar 以 `local_checkpoint_files` 和 `local_load_id` 标记本机加载的模型，离线审核和后续训练可以直接读取。使用已训练的条件策略采集下一轮时，指定 `--policy_kind=conditioned --inference.precision_profile=checkpoint --inference.image_mode=lerobot_float32 --rtc.mode=guided`，并使用该产物的 fps 和相机顺序。
+
+### 远端整轮采集
+
 首次准备依赖：服务端执行 `uv sync --locked --inexact --extra pi05-server`；机器人电脑执行 `uv sync --locked --inexact --extra piper-client`；同机运行时同时选择这两个 extra。下方 `uv run --no-sync` 只运行已准备好的 `.venv`。
 
 本实现记录 RECAP 离线训练需要的自主执行、人工接管、任务结果和模型版本。已实现独立的[数据审核、回报计算、value 训练、advantage 标注、策略训练及部署入口](#offline)。仓库中的 [RLinf / RLT 流程](rlt.md#workflow) 是另一条独立实现，不能直接读取这里的 RECAP 数据作为 replay。技术路线见 [RECAP / RLinf 调研](../archive/designs.md#recap-rlinf)。
